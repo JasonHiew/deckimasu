@@ -127,7 +127,7 @@ const KANJI = /[\u3400-\u9fff\uf900-\ufaff]|[\ud840-\ud88d][\udc00-\udfff]/;
 // Whether a box is the reading (furigana) a game prints over the kanji of another:
 // kana only, much smaller, and right on top of a kanji (or right of it, in a column)
 function isReadingOf(reading: TextRegion, base: TextRegion): boolean {
-    if (!/^[\u3041-\u3096\u30a1-\u30fc]+$/.test(reading.text) || !KANJI.test(base.text)) return false;
+    if (!/^[\u3041-\u3096\u30a1-\u30fa][\u3041-\u3096\u30a1-\u30fc]*$/.test(reading.text) || !KANJI.test(base.text)) return false;
     const vertical = isVerticalColumn(base);
     // Along the line, and across it with the reading's side first
     const span = ({ left, top, right, bottom }: TextRegion["rect"]) => vertical
@@ -141,9 +141,12 @@ function isReadingOf(reading: TextRegion, base: TextRegion): boolean {
     // The margin around a box makes a reading of one or two kana look wide
     if ((r.to - r.from) / reading.text.length > em || r.far - r.near > 0.65 * thickness) return false;
     if (r.far < b.near - 0.2 * thickness || r.far > b.near + 0.45 * thickness) return false;
-    const first = Math.floor((r.from - b.from) / em) - 1;
+    // A long reading can stick out over the ends, but not with its middle
+    const middle = (r.from + r.to) / 2;
+    if (middle < b.from || middle > b.to) return false;
+    const first = Math.max(0, Math.floor((r.from - b.from) / em) - 1);
     const last = Math.ceil((r.to - b.from) / em) + 1;
-    return last > 0 && KANJI.test(chars.slice(Math.max(0, first), last).join(""));
+    return KANJI.test(chars.slice(first, last).join(""));
 }
 
 export class TextRecognizer {
