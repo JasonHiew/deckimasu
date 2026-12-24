@@ -39,6 +39,11 @@ function convertStyle(style: any): CSSProperties | undefined {
 
 // Per data-content styling for the common JMdict blocks
 function dataStyle(data: any): CSSProperties {
+    // Jitendex marks its part of speech labels this way and styles them in its own
+    // CSS, which is not used here: without a gap they read "5-danintransitive"
+    if (data?.class === 'tag') {
+        return { fontSize: '80%', padding: '0 5px', marginRight: '4px', borderRadius: '4px', background: 'rgba(255,255,255,0.18)' };
+    }
     switch (data?.content) {
         case 'notes':
         case 'infoGlossary':
@@ -202,8 +207,13 @@ export const Glossary: VFC<{ items: any[]; onLookup?: (term: string) => void }> 
 
     return (
         <>
-            {plain.length > 0 && <span>{plain.join('; ')}</span>}
-            {rich}
+            {/* Monolingual dictionaries put a whole numbered entry in one text with line breaks */}
+            {plain.length > 0 && (
+                <span style={{ whiteSpace: 'pre-line' }}>
+                    {plain.join(plain.some(text => text.includes('\n')) ? '\n' : '; ')}
+                </span>
+            )}
+            {rich.length > 0 && <span style={{ whiteSpace: 'pre-line' }}>{rich}</span>}
         </>
     );
 };
