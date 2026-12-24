@@ -15,24 +15,44 @@ import sys
 # trained on sentences; long OCR paragraphs drift)
 _SENTENCE_END = re.compile(r"(?<=[。！？!?])")
 
-# A line of a conversation log: 主人公「おはよう」. Joined to the line before, the
-# model leaves one of them out
+# A line of a conversation log: 主人公「おはよう」
 _LOG_LINE = re.compile(r"[^「『」』。]{0,12}[「『]")
+_LIST_ENTRY = re.compile(r"[・•●▶►◆■□]|\d{1,2}[.．)）](?!\d)")
+_PUNCTUATION = re.compile(r"[。、！？!?…,]")
+# 伝説の / 勇者 and 敵を / 倒せ go on, たたかう / まほう / どうぐ do not
+_GOES_ON = tuple("をにはがのとでへもなたて")
+_MENU_LINE_CHARS = 10
+
+
+def _is_new_entry(prev, line, is_prose):
+    if prev[-1] in "」』" and _LOG_LINE.match(line):
+        return True
+    if _LIST_ENTRY.match(line):
+        return True
+    return (not is_prose and 2 <= len(line) <= _MENU_LINE_CHARS
+            and len(prev) <= _MENU_LINE_CHARS and not prev.endswith(_GOES_ON))
 
 
 def prepare(text):
     """OCR boxes keep the game's line breaks. Japanese has no spaces between
-    words, so lines are joined directly, but lines in Latin letters or digits
-    ("New Game", "HP 100") need one; returns the sentences to translate."""
-    joined = ""
+    words, so the lines of a sentence are joined directly, but Latin letters or
+    digits ("New Game", "HP 100") need one. Returns the sentences to translate,
+    in a list for each entry of a menu, list or conversation: joined, the model
+    leaves some of them out."""
+    entries = []
+    last = ""
+    is_prose = bool(_PUNCTUATION.search(text))
     for line in (l.strip() for l in text.splitlines()):
-        if joined and joined[-1] in "」』" and _LOG_LINE.match(line):
-            joined += "\n"
-        elif joined and line and joined[-1].isascii() and line[0].isascii():
-            joined += " "
-        joined += line
-    return [s for s in (p.strip() for l in joined.split("\n")
-                        for p in _SENTENCE_END.split(l)) if s]
+        if not line:
+            continue
+        if not entries or _is_new_entry(last, line, is_prose):
+            entries.append(line)
+        else:
+            space = " " if last[-1].isascii() and line[0].isascii() else ""
+            entries[-1] += space + line
+        last = line
+    split = ([s for s in (p.strip() for p in _SENTENCE_END.split(e)) if s] for e in entries)
+    return [sentences for sentences in split if sentences]
 
 
 class QuickMT:
@@ -48,11 +68,16 @@ class QuickMT:
 
     def translate(self, texts, beam_size=2):
         pieces, owner = [], []
-        for i, text in enumerate(texts):
-            for sentence in prepare(text):
-                pieces.append(self.src.encode(sentence, out_type=str))
-                owner.append(i)
-        out = [[] for _ in texts]
+        out = []
+        for text in texts:
+            entries = []
+            for sentences in prepare(text):
+                entry = []
+                entries.append(entry)
+                for sentence in sentences:
+                    pieces.append(self.src.encode(sentence, out_type=str))
+                    owner.append(entry)
+            out.append(entries)
         if pieces:
             results = self.translator.translate_batch(
                 pieces,
@@ -62,11 +87,14 @@ class QuickMT:
                 no_repeat_ngram_size=4,
                 max_batch_size=16,
             )
-            for i, result in zip(owner, results):
+            for entry, result in zip(owner, results):
                 hyp = result.hypotheses[0] if result.hypotheses else []
-                out[i].append(self.tgt.decode(hyp).strip())
+                entry.append(self.tgt.decode(hyp).strip())
         # A box with nothing translatable comes back unchanged
-        return [" ".join(p for p in parts if p) or texts[i] for i, parts in enumerate(out)]
+        return [
+            "\n".join(filter(None, (" ".join(filter(None, e)) for e in entries))) or text
+            for text, entries in zip(texts, out)
+        ]
 
 
 def main():
