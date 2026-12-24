@@ -438,9 +438,11 @@ class DictionaryManager:
                         progress=(downloaded / total) if total else None,
                         message=_download_message(downloaded, total, speed),
                     )
-        except (requests.ConnectionError, requests.Timeout):
+        except (requests.ConnectionError, requests.Timeout,
+                requests.exceptions.ChunkedEncodingError):
             # requests reports a read timeout mid-body as a ConnectionError
-            # whose text is the raw "HTTPSConnectionPool(...): Read timed out."
+            # whose text is the raw "HTTPSConnectionPool(...): Read timed out.",
+            # and a dropped connection as a ChunkedEncodingError, which is not one
             raise _TransientDownloadError(
                 f"Connection to {_host(url)} stalled at {downloaded / 1e6:.1f} MB.")
         finally:
