@@ -73,7 +73,7 @@ class ProviderManager:
         self._use_free_providers = True  # Default to free providers
         self._google_api_key = ""
         self._gemini_api_key = ""
-        self._gemini_model = "gemini-2.5-flash"
+        self._gemini_model = "gemini-3.5-flash-lite"
         self._gemini_target_language = "en"
         self._ocr_provider_preference = "chromescreenai"  # "rapidocr", "ocrspace", "googlecloud", "gemini_vision", or "chromescreenai"
         self._translation_provider_preference = "freegoogle"  # "freegoogle", "googlecloud", or "ct2"
