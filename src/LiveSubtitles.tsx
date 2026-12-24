@@ -158,6 +158,7 @@ export const LiveLabels: VFC<{ live: LiveState; imageState: ImageState }> = ({ l
     // The window the labels are drawn in (not the shared JS context's)
     const win = rootRef.current?.ownerDocument?.defaultView;
     const viewWidth = win?.innerWidth ?? live.frameWidth;
+    const viewHeight = win?.innerHeight ?? live.frameHeight;
     const scale = viewWidth / live.frameWidth;
     const fontScale = imageState.getFontScale();
     const fontFamily = buildTranslatedFontFamily(imageState.getTranslatedTextFontFamily());
@@ -181,7 +182,11 @@ export const LiveLabels: VFC<{ live: LiveState; imageState: ImageState }> = ({ l
                     <div key={i} style={{
                         position: 'absolute',
                         left: `${laneLeft}px`,
-                        top: `${top}px`,
+                        // Near the bottom, where subtitles are, a second line goes above
+                        // the first: below it is off the screen
+                        ...(top > viewHeight * 0.75
+                            ? { bottom: `${Math.max(0, viewHeight - top - boxHeight)}px` }
+                            : { top: `${top}px` }),
                         width: `${laneWidth}px`,
                         display: 'flex',
                         justifyContent: 'center',
