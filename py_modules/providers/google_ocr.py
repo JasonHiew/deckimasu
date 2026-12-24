@@ -9,7 +9,7 @@ from typing import List
 
 import requests
 
-from .base import OCRProvider, ProviderType, TextRegion, NetworkError, ApiKeyError, RateLimitError, classify_google_error
+from .base import OCRProvider, ProviderType, TextRegion, NetworkError, ApiKeyError, RateLimitError, classify_google_error, join_words, word_separator
 
 logger = logging.getLogger(__name__)
 
@@ -194,22 +194,11 @@ class GoogleVisionProvider(OCRProvider):
             if not vertices or len(vertices) < 4:
                 return None
 
-            x_coords = [v.get('x', 0) for v in vertices if 'x' in v]
-            y_coords = [v.get('y', 0) for v in vertices if 'y' in v]
+            # The API leaves out coordinates that are 0 (text at the screen edge)
+            x_coords = [v.get('x', 0) for v in vertices]
+            y_coords = [v.get('y', 0) for v in vertices]
 
-            if not x_coords or not y_coords:
-                return None
-
-            # Extract text from words
-            para_text = ""
-            for word in paragraph.get('words', []):
-                word_text = ""
-                for symbol in word.get('symbols', []):
-                    word_text += symbol.get('text', '')
-                if word_text:
-                    para_text += word_text + " "
-
-            para_text = para_text.strip()
+            para_text = self._paragraph_text(paragraph).strip()
             if not para_text:
                 return None
 
@@ -231,6 +220,29 @@ class GoogleVisionProvider(OCRProvider):
             logger.debug(f"Error parsing paragraph {block_idx}_{para_idx}: {e}")
             return None
 
+    @staticmethod
+    def _paragraph_text(paragraph: dict) -> str:
+        """Text of a paragraph, with spaces only where the API saw a break:
+        Japanese and Chinese "words" follow each other without one."""
+        symbols = [s for w in paragraph.get('words', []) for s in w.get('symbols', [])]
+        breaks = [(s.get('property') or {}).get('detectedBreak', {}).get('type') for s in symbols]
+        if not any(breaks):
+            return join_words([
+                "".join(s.get('text', '') for s in w.get('symbols', []))
+                for w in paragraph.get('words', [])
+            ])
+        text = ""
+        pending = None
+        for symbol, brk in zip(symbols, breaks):
+            char = symbol.get('text', '')
+            if pending in ('SPACE', 'SURE_SPACE'):
+                text += " "
+            elif pending in ('EOL_SURE_SPACE', 'LINE_BREAK'):
+                text += word_separator(text, char)
+            text += char
+            pending = brk
+        return text
+
     def _parse_annotation(self, annotation: dict, idx: int) -> TextRegion:
         """Parse a text annotation from the response."""
         try:
@@ -240,11 +252,9 @@ class GoogleVisionProvider(OCRProvider):
             if not text or not vertices or len(vertices) < 4:
                 return None
 
-            x_coords = [v.get('x', 0) for v in vertices if 'x' in v]
-            y_coords = [v.get('y', 0) for v in vertices if 'y' in v]
-
-            if not x_coords or not y_coords:
-                return None
+            # The API leaves out coordinates that are 0 (text at the screen edge)
+            x_coords = [v.get('x', 0) for v in vertices]
+            y_coords = [v.get('y', 0) for v in vertices]
 
             is_dialog = len(text) > 15 or any(p in text for p in '.?!,:;"')
 
