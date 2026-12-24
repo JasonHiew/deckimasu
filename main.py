@@ -343,6 +343,8 @@ class HidrawButtonMonitor:
     # reports), which is still far finer than the frontend's 100 ms polling.
     BATCH_INTERVAL = 0.03
     MAX_BATCH = 64
+    # The kernel's limit. Keyboards, mice and docks take several numbers each
+    MAX_HIDRAW = 64
 
     # HID ioctl command
     HIDIOCSFEATURE = lambda self, size: (0xC0000000 | (size << 16) | (ord('H') << 8) | 0x06)
@@ -404,6 +406,9 @@ class HidrawButtonMonitor:
         self.last_buttons_h = 0
         self.error_count = 0
         self.initialized = False
+        self.no_device_logged = False
+        self.last_open_error = None
+        self._stop = threading.Event()
         self.lock = threading.Lock()
         logger.debug("HidrawButtonMonitor initialized")
 
@@ -420,7 +425,7 @@ class HidrawButtonMonitor:
         steamdeck_candidates = []
         other_valve_candidates = []
 
-        for i in range(10):
+        for i in range(self.MAX_HIDRAW):
             path = f'/dev/hidraw{i}'
             if os.path.exists(path):
                 uevent_path = f'/sys/class/hidraw/hidraw{i}/device/uevent'
@@ -502,7 +507,9 @@ class HidrawButtonMonitor:
             self.device_pid = self.INPUTPLUMBER_PID
             return path
 
-        logger.info("No supported Valve hidraw device found; relying on evdev only")
+        if not self.no_device_logged:
+            logger.info("No supported Valve hidraw device found; relying on evdev only")
+            self.no_device_logged = True
         return None
 
     def send_feature_report(self, data):
@@ -557,13 +564,18 @@ class HidrawButtonMonitor:
             return True
 
         except Exception as e:
-            logger.error(f"Failed to initialize hidraw device: {e}")
+            # Tried again every few seconds: say it once, and look for the device
+            # again, it may come back under another number
+            if str(e) != self.last_open_error:
+                logger.error(f"Failed to initialize hidraw device: {e}")
+                self.last_open_error = str(e)
             if self.device_fd is not None:
                 try:
                     os.close(self.device_fd)
                 except:
                     pass
                 self.device_fd = None
+            self.device_path = None
             return False
 
     def start(self):
@@ -572,10 +584,12 @@ class HidrawButtonMonitor:
             logger.warning("HidrawButtonMonitor already running")
             return True
 
+        # Runs without a device too: on handhelds other than the Deck, InputPlumber may
+        # create its controller only after this plugin has started
         if not self.initialize_device():
-            logger.error("Failed to initialize device, cannot start monitor")
-            return False
+            logger.info("No controller for the hidraw monitor yet, waiting for one")
 
+        self._stop.clear()
         self.running = True
         self.thread = threading.Thread(target=self._monitor_loop, daemon=True)
         self.thread.start()
@@ -584,6 +598,7 @@ class HidrawButtonMonitor:
 
     def stop(self):
         self.running = False
+        self._stop.set()
 
         if self.thread is not None:
             self.thread.join(timeout=2.0)
@@ -609,9 +624,8 @@ class HidrawButtonMonitor:
             try:
                 # Check if we need to reconnect
                 if not self.initialized or self.device_fd is None:
-                    logger.info("Attempting to reconnect to hidraw device")
                     if not self.initialize_device():
-                        time.sleep(reconnect_delay)
+                        self._stop.wait(reconnect_delay)
                         continue
 
                 # Sleep, then process every report that arrived meanwhile, in
@@ -638,7 +652,7 @@ class HidrawButtonMonitor:
                 if self.error_count >= max_errors:
                     logger.error("Too many errors, closing device for reconnection")
                     self._close_device()
-                    time.sleep(reconnect_delay)
+                    self._stop.wait(reconnect_delay)
 
             except Exception as e:
                 logger.error(f"Unexpected error in hidraw monitor loop: {e}")
@@ -817,7 +831,7 @@ class TritonHidrawMonitor:
 
     def find_devices(self):
         found = []
-        for i in range(16):
+        for i in range(HidrawButtonMonitor.MAX_HIDRAW):
             path = f'/dev/hidraw{i}'
             if not os.path.exists(path):
                 continue
