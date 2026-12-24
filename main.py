@@ -1804,7 +1804,8 @@ class Plugin:
             elif key == "ntfy_word_link":
                 pass  # persisted below, read fresh in send_ntfy_word
             elif key == "dictionary_auto_update_days":
-                pass  # persisted below, read at startup
+                if self._dictionary_manager:
+                    self._dictionary_manager.auto_update(value)
             elif key == "overlay_controller_navigation":
                 pass  # persisted below, used by the frontend only
             else:
@@ -2973,6 +2974,13 @@ class Plugin:
     async def dictionary_install_url(self, url: str):
         return await self._dictionary_action(
             "install from URL", lambda: self._dictionary_manager.install_from_url(url))
+
+    async def dictionary_import_folder(self) -> str:
+        """Where the file picker opens. Not every handheld's user is called deck, and
+        Decky's picker shows only an error for a folder that does not exist."""
+        home = os.environ.get("DECKY_USER_HOME") or os.path.expanduser("~")
+        downloads = os.path.join(home, "Downloads")
+        return downloads if os.path.isdir(downloads) else home
 
     async def dictionary_install_file(self, path: str):
         return await self._dictionary_action(

@@ -324,8 +324,9 @@ export const TabDictionary: VFC = () => {
                         description="Any Yomitan-format dictionary .zip on this device"
                         onClick={async () => {
                             try {
+                                const folder = await call<[], string>('dictionary_import_folder');
                                 const res = await openFilePicker(
-                                    0 /* FileSelectionType.FILE */, "/home/deck/Downloads", true, true,
+                                    0 /* FileSelectionType.FILE */, folder, true, true,
                                     undefined, ["zip"],
                                 );
                                 if (res?.realpath || res?.path) {
