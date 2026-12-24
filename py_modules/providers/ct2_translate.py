@@ -328,7 +328,18 @@ def _split_lead(line: str):
     return ("", line) if _should_skip_translation(rest) else (m.group(), rest)
 
 
+# John: Hey, over here! / 村長:よく来たな. Given together, the name is often lost
+_SPEAKER_RE = re.compile(
+    r"([^\s:][^:]{0,19}:)(?:\s+(?=\S+\s+\S)|\s*(?=[\u3040-\u30ff\u3400-\u9fff]{4}))")
+
+
 def _build_frags(body: str, was_caps: bool, lang: str) -> List[dict]:
+    speaker = _SPEAKER_RE.match(body)
+    if speaker and any(c.isalpha() for c in speaker[1]):
+        frags = _build_frags(body[speaker.end():], was_caps, lang)
+        name = speaker[1].upper() if was_caps else speaker[1]
+        return [{"text": speaker[1], "source": name, "caps": was_caps,
+                 "punct": False, "speaker": True, "idx": None}] + frags
     fragments = [body]
     split = _split_sentences(body, was_caps)
     if len(split) > 1:
@@ -552,6 +563,7 @@ class CT2TranslateProvider(TranslationProvider):
             lm for lm in lines_meta
             if len(lm["frags"]) == 2 and len(lm["body"]) < _RETRY_WHOLE_CHAR_LIMIT
             and any(fallback_flags[fe["idx"]] for fe in lm["frags"])
+            and not lm["frags"][0].get("speaker")
         ]
         if not retry:
             return
@@ -769,7 +781,8 @@ class CT2TranslateProvider(TranslationProvider):
                 failed = 0
                 for fe in lm["frags"]:
                     out = unique_translations[fe["idx"]]
-                    if fallback_flags[fe["idx"]] or not out or not out.strip():
+                    if (fallback_flags[fe["idx"]] or not out or not out.strip()
+                            or (fe.get("speaker") and not out.rstrip().endswith(":"))):
                         failed += 1
                         pieces.append(fe["source"])
                         continue
