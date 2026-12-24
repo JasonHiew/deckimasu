@@ -25,6 +25,8 @@ _GOES_ON = tuple("をにはがのとでへもなたて")
 # So do 村人を助け / るんだ and 勇者よ目覚 / めなさい, but not 薬を買う / やめる
 _PARTICLE = re.compile(r"\w[をがは]")
 _VERB_END = tuple("うくぐすつぬぶむるだ")
+# が明けて goes on from the line before, がんばれ does not
+_STARTS_WITH_PARTICLE = re.compile(r"[をがはのに][\u4e00-\u9fff]|よ、")
 _MENU_LINE_CHARS = 10
 
 
@@ -57,7 +59,8 @@ def prepare(text):
             continue
         # A first line far shorter than the next is no wrapped one but a name: 村長
         is_name = (len(entries) == 1 and entries[0] == last and 2 * len(last) <= len(line)
-                   and not _PUNCTUATION.search(last) and not last.endswith(_GOES_ON))
+                   and not _PUNCTUATION.search(last) and not last.endswith(_GOES_ON)
+                   and not _STARTS_WITH_PARTICLE.match(line))
         if not entries or is_name or _is_new_entry(last, line, text):
             entries.append(line)
         else:
