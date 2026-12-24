@@ -32,6 +32,8 @@ IDLE_TIMEOUT = 600  # 10 minutes
 PERSISTENT = os.environ.get("CT2_PERSISTENT") == "1"
 
 _DASH_PREFIXES = ("-", "–", "—", "‐", "−", "‑")
+# Come out as a dash too. Japanese narration often starts with ――
+_DASH_LIKE_PREFIXES = _DASH_PREFIXES + ("―", "─", "・", "•", "●")
 
 _LID_MIN_PROB = 0.9
 
@@ -86,7 +88,7 @@ def _norm_for_copy(s):
 
 
 def _is_dash_hallucination(src, out):
-    return out.lstrip().startswith(_DASH_PREFIXES) and not src.lstrip().startswith(_DASH_PREFIXES)
+    return out.lstrip().startswith(_DASH_PREFIXES) and not src.lstrip().startswith(_DASH_LIKE_PREFIXES)
 
 
 def _is_source_copy_with_tail(src, out):

@@ -87,7 +87,7 @@ def _normalize_unicode(src: str) -> str:
 
 
 def _is_only_punct_or_digits(s: str) -> bool:
-    return all(c.isdigit() or c.isspace() or c in ".,;:!?-_()[]{}'\"" for c in s)
+    return not any(c.isalpha() for c in s)
 
 
 def _is_number_heavy(s: str) -> bool:
