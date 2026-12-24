@@ -173,7 +173,11 @@ export const LiveLabels: VFC<{ live: LiveState; imageState: ImageState }> = ({ l
     const win = rootRef.current?.ownerDocument?.defaultView;
     const viewWidth = win?.innerWidth ?? live.frameWidth;
     const viewHeight = win?.innerHeight ?? live.frameHeight;
-    const scale = viewWidth / live.frameWidth;
+    // Newer gamescope takes the picture at the game's own size, without the black
+    // bars of a 16:9 or 4:3 game: fit it into the view and centre it, as on screen
+    const scale = Math.min(viewWidth / live.frameWidth, viewHeight / live.frameHeight);
+    const offsetX = (viewWidth - live.frameWidth * scale) / 2;
+    const offsetY = (viewHeight - live.frameHeight * scale) / 2;
     const fontScale = imageState.getFontScale();
     const fontFamily = buildTranslatedFontFamily(imageState.getTranslatedTextFontFamily());
 
@@ -181,8 +185,8 @@ export const LiveLabels: VFC<{ live: LiveState; imageState: ImageState }> = ({ l
         <div ref={rootRef} style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 7001 }}>
             {show && <CompositionRequest level={UIComposition.Notification} />}
             {show && live.regions.map((region, i) => {
-                const boxLeft = region.rect.left * scale;
-                const top = region.rect.top * scale;
+                const boxLeft = offsetX + region.rect.left * scale;
+                const top = offsetY + region.rect.top * scale;
                 const boxWidth = (region.rect.right - region.rect.left) * scale;
                 const boxHeight = (region.rect.bottom - region.rect.top) * scale;
                 // Sized from the line height of the text it covers, not by fitting
