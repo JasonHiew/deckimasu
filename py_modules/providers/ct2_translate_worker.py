@@ -297,7 +297,10 @@ def main():
                 if not fallback and _is_source_copy_with_tail(src_text, text):
                     fallback = True
                 elif input_token_count <= 4:
-                    if per_token < -0.8 or len(tokens) > input_token_count * 2 + 2:
+                    # The score is an average: a right answer of one word (Wald,
+                    # "Forest") scores as low as a wrong one of many
+                    lowest = -1.8 if len(tokens) <= 2 else -0.8
+                    if per_token < lowest or len(tokens) > input_token_count * 2 + 2:
                         fallback = True
                 else:
                     if per_token < -1.0 and len(tokens) > input_token_count * 2:
