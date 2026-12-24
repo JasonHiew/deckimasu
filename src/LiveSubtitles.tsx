@@ -8,7 +8,7 @@ import { VFC, useEffect, useRef, useState } from "react";
 import { TranslatedRegion } from "./TextTranslator";
 import type { TextRegion } from "./TextRecognizer";
 import { CompositionRequest, ImageState, UIComposition } from "./Overlay";
-import { buildTranslatedFontFamily, resolveFontStyleCSS } from "./fonts";
+import { buildTranslatedFontFamily, ensureFontLoaded, resolveFontStyleCSS } from "./fonts";
 
 type Listener = () => void;
 
@@ -169,6 +169,9 @@ export const LiveLabels: VFC<{ live: LiveState; imageState: ImageState }> = ({ l
     }, [imageState]);
 
     const show = live.regions.length > 0 && !overlayVisible;
+    useEffect(() => {
+        if (show) ensureFontLoaded(imageState.getTranslatedTextFontFamily());
+    }, [show, imageState]);
     // The window the labels are drawn in (not the shared JS context's)
     const win = rootRef.current?.ownerDocument?.defaultView;
     const viewWidth = win?.innerWidth ?? live.frameWidth;
