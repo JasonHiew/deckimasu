@@ -45,6 +45,7 @@ interface TrackedLabel {
     region: TranslatedRegion;
     text: string;    // squashed source text
     missing: number; // passes in a row without a matching box
+    partial: number; // passes in a row where the boxes hold only a small part of it
 }
 
 /**
@@ -54,7 +55,8 @@ interface TrackedLabel {
  * overlaps a label and holds the same text (or a piece of it) keeps the old
  * label where it is; longer text in the same place (a line still being typed
  * out) or different text replaces it at once; a label is dropped only after
- * three passes without a match.
+ * three passes without a match. When only a small part of the text is left
+ * twice in a row, it is a new, shorter line (はい。 after はい、わかりました。).
  */
 export class LiveTracker {
     private labels: TrackedLabel[] = [];
@@ -66,6 +68,7 @@ export class LiveTracker {
     /** Boxes that need a (new) translation; call apply() with them translated. */
     update(regions: TextRegion[]): TextRegion[] {
         const matched = new Set<TrackedLabel>();
+        const pieces = new Map<TrackedLabel, { region: TextRegion; text: string }[]>();
         const unmatched: { region: TextRegion; text: string }[] = [];
         // Pass 1: boxes holding a label's text, or a piece of it (re-split
         // lines, a misread character), keep that label
@@ -79,10 +82,21 @@ export class LiveTracker {
             if (label) {
                 matched.add(label);
                 label.missing = 0;
+                pieces.set(label, [...(pieces.get(label) ?? []), { region, text }]);
             } else {
                 unmatched.push({ region, text });
             }
         }
+        const outdated = new Set<TrackedLabel>();
+        pieces.forEach((boxes, label) => {
+            const seen = boxes.reduce((n, box) => n + box.text.length, 0);
+            label.partial = seen < label.text.length * 0.6 ? label.partial + 1 : 0;
+            if (label.partial < 2) return;
+            outdated.add(label);
+            matched.delete(label);
+            unmatched.push(...boxes);
+        });
+        this.labels = this.labels.filter(l => !outdated.has(l));
         // Pass 2: other boxes. Over a label that is still there, only a longer
         // version of its text (a line still being typed out) replaces it;
         // anything else there is OCR grouping the same text differently.
@@ -108,7 +122,7 @@ export class LiveTracker {
 
     apply(translated: TranslatedRegion[]): void {
         for (const region of translated) {
-            this.labels.push({ region, text: squash(region.text), missing: 0 });
+            this.labels.push({ region, text: squash(region.text), missing: 0, partial: 0 });
         }
     }
 
@@ -158,7 +172,12 @@ export const LiveLabels: VFC<{ live: LiveState; imageState: ImageState }> = ({ l
     // The window the labels are drawn in (not the shared JS context's)
     const win = rootRef.current?.ownerDocument?.defaultView;
     const viewWidth = win?.innerWidth ?? live.frameWidth;
-    const scale = viewWidth / live.frameWidth;
+    const viewHeight = win?.innerHeight ?? live.frameHeight;
+    // Newer gamescope takes the picture at the game's own size, without the black
+    // bars of a 16:9 or 4:3 game: fit it into the view and centre it, as on screen
+    const scale = Math.min(viewWidth / live.frameWidth, viewHeight / live.frameHeight);
+    const offsetX = (viewWidth - live.frameWidth * scale) / 2;
+    const offsetY = (viewHeight - live.frameHeight * scale) / 2;
     const fontScale = imageState.getFontScale();
     const fontFamily = buildTranslatedFontFamily(imageState.getTranslatedTextFontFamily());
 
@@ -166,8 +185,8 @@ export const LiveLabels: VFC<{ live: LiveState; imageState: ImageState }> = ({ l
         <div ref={rootRef} style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 7001 }}>
             {show && <CompositionRequest level={UIComposition.Notification} />}
             {show && live.regions.map((region, i) => {
-                const boxLeft = region.rect.left * scale;
-                const top = region.rect.top * scale;
+                const boxLeft = offsetX + region.rect.left * scale;
+                const top = offsetY + region.rect.top * scale;
                 const boxWidth = (region.rect.right - region.rect.left) * scale;
                 const boxHeight = (region.rect.bottom - region.rect.top) * scale;
                 // Sized from the line height of the text it covers, not by fitting
@@ -181,7 +200,11 @@ export const LiveLabels: VFC<{ live: LiveState; imageState: ImageState }> = ({ l
                     <div key={i} style={{
                         position: 'absolute',
                         left: `${laneLeft}px`,
-                        top: `${top}px`,
+                        // Near the bottom, where subtitles are, a second line goes above
+                        // the first: below it is off the screen
+                        ...(top > viewHeight * 0.75
+                            ? { bottom: `${Math.max(0, viewHeight - top - boxHeight)}px` }
+                            : { top: `${top}px` }),
                         width: `${laneWidth}px`,
                         display: 'flex',
                         justifyContent: 'center',

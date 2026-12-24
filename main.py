@@ -686,7 +686,7 @@ class HidrawButtonMonitor:
         # Checked on every packet so held directions keep repeating.
         if len(data) >= 56:
             lx, ly, rx, ry = struct.unpack('<hhhh', data[48:56])
-            now = time.time()
+            now = time.monotonic()
             for stick, x, y in ((self.sticks[0], lx, ly), (self.sticks[1], rx, ry)):
                 direction = stick.update(x / 32767.0, y / 32767.0, now)
                 if direction:
@@ -1115,7 +1115,7 @@ class EvdevGamepadMonitor:
         if not EVDEV_AVAILABLE:
             return
 
-        now = time.time()
+        now = time.monotonic()
         if now - self._last_cache_clear >= self.CACHE_CLEAR_INTERVAL:
             self._rejected_paths.clear()
             self._last_cache_clear = now
@@ -1177,7 +1177,7 @@ class EvdevGamepadMonitor:
         logger.info("EvdevGamepadMonitor loop started")
 
         while self.running:
-            now = time.time()
+            now = time.monotonic()
             if now - self.last_scan_time >= self.SCAN_INTERVAL:
                 self._scan_devices()
                 self.last_scan_time = now
@@ -1201,7 +1201,7 @@ class EvdevGamepadMonitor:
                 continue
 
             # A held stick sends no events, so idle devices get ticked for repeats
-            now = time.time()
+            now = time.monotonic()
             for fd in fds:
                 if fd not in readable:
                     self._tick_sticks(fd, now)
@@ -1260,7 +1260,7 @@ class EvdevGamepadMonitor:
         lo, hi = rng
         half = (hi - lo) / 2.0 or 1.0
         state["axes"][code] = max(-1.0, min(1.0, (value - (lo + hi) / 2.0) / half))
-        self._tick_sticks(fd, time.time())
+        self._tick_sticks(fd, time.monotonic())
 
     def _tick_sticks(self, fd, now):
         """Re-evaluates a device's sticks; also called on idle loops so held sticks repeat."""

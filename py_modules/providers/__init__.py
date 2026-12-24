@@ -588,7 +588,7 @@ class ProviderManager:
         key_hash = hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()[:16]
         cache_key = (provider, kind, key_hash)
         cached = self._reachability_cache.get(cache_key)
-        now = time.time()
+        now = time.monotonic()
         if cached and (now - cached[0]) < _REACHABILITY_TTL:
             return cached[1]
 
