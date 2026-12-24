@@ -17,6 +17,8 @@ _COMMAS = set("、，,،")
 
 # Scripts without capital letters, which show in others whether a sentence goes on
 _NO_SPACE = {"Hiragana", "Katakana", "Han"}
+# まさか君が / ここに来るとは / 思わなかった: these endings lead on to the next line
+_JAPANESE_GOES_ON = tuple("をにはがのとでへも")
 _CASELESS = _NO_SPACE | {"Hangul", "Arabic", "Devanagari"}
 
 
@@ -40,13 +42,16 @@ def _joiner(prev: str, last: str, line: str, longest: int, is_prose: bool, label
         space = "" if _written_in(prev, _NO_SPACE) or _written_in(line, _NO_SPACE) else " "
         # Wrapped lines are about as long as the box is wide; a menu has no punctuation
         full = len(last) >= max(6, 0.6 * longest)
+        if not space and last.endswith(_JAPANESE_GOES_ON):
+            return space
         if last[-1] in _COMMAS or (is_prose and full) or (len(prev) >= 20 and not space):
             return space
         return None
     if prev.endswith(","):
         return " "
-    # Wrapped label/title ending on a single capitalized word
-    if ((labels or is_prose) and line[0].isalpha() and line[0].isupper()
+    # Wrapped label/title ending on a single capitalized word. Two single words
+    # are a menu: Options / Quit
+    if (((labels and " " in prev) or is_prose) and line[0].isalpha() and line[0].isupper()
             and prev[-1].isalpha() and prev[-1].islower()
             and len(line.split()) == 1):
         return " "
@@ -55,7 +60,7 @@ def _joiner(prev: str, last: str, line: str, longest: int, is_prose: bool, label
 
 def split_lines(text: str, labels: bool = True) -> List[str]:
     """The lines of text, with wrapped sentences put together. labels: also a
-    label whose last word is on a line of its own (it may be a menu, too)."""
+    label whose last word is on the second of two lines (it may be a menu, too)."""
     lines = [l.strip() for l in text.split("\n")]
     lines = [l for l in lines if l]
     if len(lines) <= 1:
@@ -65,7 +70,7 @@ def split_lines(text: str, labels: bool = True) -> List[str]:
     merged = [lines[0]]
     for last, line in zip(lines, lines[1:]):
         prev = merged[-1]
-        joiner = _joiner(prev, last, line, longest, is_prose, labels)
+        joiner = _joiner(prev, last, line, longest, is_prose, labels and len(lines) == 2)
         if joiner is None:
             merged.append(line)
         elif joiner == "" and prev.endswith("-"):
