@@ -251,6 +251,8 @@ class ProviderManager:
     def stop_rapidocr_worker(self) -> None:
         rapidocr = self._ocr_providers.get(ProviderType.RAPIDOCR)
         if rapidocr:
+            # Also turns the mode off, or resume would find it on and not warm up
+            rapidocr.set_persistent_mode(False)
             rapidocr.stop_worker()
 
     def resume_rapidocr_worker(self) -> None:
@@ -278,6 +280,7 @@ class ProviderManager:
     def stop_chromescreenai_worker(self) -> None:
         provider = self._ocr_providers.get(ProviderType.CHROME_SCREEN_AI)
         if provider:
+            provider.set_persistent_mode(False)
             provider.stop_worker()
 
     def resume_chromescreenai_worker(self) -> None:
@@ -309,7 +312,9 @@ class ProviderManager:
     def stop_ct2_worker(self) -> None:
         provider = self._translation_providers.get(ProviderType.CT2)
         if provider:
+            # A worker started without the mode holds the model too (about 1.5 GB)
             provider.set_persistent_mode(False)
+            provider.shutdown()
 
     def resume_ct2_worker(self) -> None:
         if not self._ct2_persistent_mode:

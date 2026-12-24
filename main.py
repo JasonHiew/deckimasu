@@ -1559,6 +1559,7 @@ class Plugin:
                         self._provider_manager.stop_rapidocr_worker()
                         self._provider_manager.stop_chromescreenai_worker()
                         self._provider_manager.stop_ct2_worker()
+                        self._provider_manager.stop_quickmt_worker()
             elif key == "google_api_key":
                 # Single API key for both Vision and Translate
                 self._google_vision_api_key = value

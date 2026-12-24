@@ -12,7 +12,7 @@ from typing import List, Optional
 
 from .base import TranslationProvider, ProviderType
 from .nllb_downloader import NLLB_LANG_MAP, NLLBDownloader
-from .language_detection import CJK_FAMILIES, dominant_family, flores_families
+from .language_detection import CJK_FAMILIES, dominant_family, family_of, flores_families
 from . import python_runtime
 
 logger = logging.getLogger(__name__)
@@ -62,6 +62,8 @@ _LID_MIN_LETTERS = 12
 _PLUGIN_TO_LID = {"zh-CN": "zh", "zh-TW": "zh", "no": "nb"}
 
 
+_WORD_CHAR_FAMILIES = CJK_FAMILIES | {"Hangul"}
+
 _ZERO_WIDTH_CHARS = "\u200b\u200c\u200d\u200e\u200f\ufeff"
 
 _PUNCT_FOLD = {
@@ -85,6 +87,9 @@ def _is_only_punct_or_digits(s: str) -> bool:
 
 def _is_number_heavy(s: str) -> bool:
     """Mostly digits, at most 2 letters: "5 HP", "102", "3/10", etc"""
+    # Two kanji, kana or Hangul are already words: 5日目, 10年前, 第3章
+    if any(family_of(c) in _WORD_CHAR_FAMILIES for c in s):
+        return False
     alpha = sum(1 for c in s if c.isalpha())
     digit = sum(1 for c in s if c.isdigit())
     return digit > 0 and alpha <= 2

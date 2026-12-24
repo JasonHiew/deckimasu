@@ -18,8 +18,13 @@ _SENTENCE_END = re.compile(r"(?<=[。！？!?])")
 
 def prepare(text):
     """OCR boxes keep the game's line breaks. Japanese has no spaces between
-    words, so lines are joined directly; returns the sentences to translate."""
-    joined = "".join(line.strip() for line in text.splitlines())
+    words, so lines are joined directly, but lines in Latin letters or digits
+    ("New Game", "HP 100") need one; returns the sentences to translate."""
+    joined = ""
+    for line in (l.strip() for l in text.splitlines()):
+        if joined and line and joined[-1].isascii() and line[0].isascii():
+            joined += " "
+        joined += line
     return [s for s in (p.strip() for p in _SENTENCE_END.split(joined)) if s]
 
 
