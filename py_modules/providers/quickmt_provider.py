@@ -15,6 +15,7 @@ from typing import List, Optional
 
 from .base import TranslationProvider, ProviderType
 from .idle import IdleTimer
+from .model_download import download_file
 from . import python_runtime
 
 logger = logging.getLogger(__name__)
@@ -104,20 +105,16 @@ class QuickMTDownloader:
                 sizes[name] = int(head.headers.get("content-length") or 0)
             total = max(1, sum(sizes.values()))
             done = 0
+
+            def on_bytes(n):
+                nonlocal done
+                done += n
+                with self._lock:
+                    self._progress = max(0.0, min(0.99, done / total))
+
             for name in MODEL_FILES:
-                resp = session.get(HF_URL.format(filename=name), stream=True, timeout=30)
-                if resp.status_code == 429:
-                    raise Exception("Too many requests. Try again later.")
-                if resp.status_code != 200:
-                    raise Exception(f"HTTP {resp.status_code} downloading {name}")
-                with open(os.path.join(temp_dir, name), "wb") as f:
-                    for chunk in resp.iter_content(chunk_size=1024 * 256):
-                        if self._cancel:
-                            raise Exception("Download cancelled")
-                        f.write(chunk)
-                        done += len(chunk)
-                        with self._lock:
-                            self._progress = min(0.99, done / total)
+                download_file(HF_URL.format(filename=name), os.path.join(temp_dir, name),
+                              on_bytes, lambda: self._cancel)
             final_dir = self.get_model_dir()
             if os.path.exists(final_dir):
                 shutil.rmtree(final_dir)

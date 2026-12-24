@@ -7,6 +7,8 @@ import shutil
 import threading
 from typing import Dict, List, Optional, Tuple
 
+from .model_download import download_file
+
 logger = logging.getLogger(__name__)
 
 # Upstream sources mirror the CI workflow at .github/workflows/build.yml
@@ -153,8 +155,6 @@ class RapidOCRDownloader:
         return True
 
     def _download(self):
-        import requests
-
         staging_dir = os.path.join(
             self._base_dir, f"{RAPIDOCR_DIR_NAME}.downloading"
         )
@@ -166,46 +166,19 @@ class RapidOCRDownloader:
 
             downloaded_global = 0
 
+            def on_bytes(n):
+                nonlocal downloaded_global
+                downloaded_global += n
+                with self._lock:
+                    # Cap at 0.99 so the bar isn't pinned during the
+                    # final required-files check + atomic rename.
+                    self._download_progress = min(
+                        0.99, downloaded_global / TOTAL_EXPECTED_BYTES
+                    )
+
             for url, filename, _approx in MANIFEST:
-                if self._download_cancel:
-                    raise Exception("Download cancelled")
-
-                dest = os.path.join(staging_dir, filename)
-
-                try:
-                    resp = requests.get(url, stream=True, timeout=30)
-                except requests.ConnectionError:
-                    raise Exception(
-                        "Cannot reach model server. Check internet connection."
-                    )
-                except requests.Timeout:
-                    raise Exception(
-                        "Download timed out. Check internet connection."
-                    )
-
-                if resp.status_code == 404:
-                    raise Exception(f"Required file not found: {filename}")
-                if resp.status_code == 429:
-                    raise Exception("Too many requests. Try again later.")
-                if resp.status_code != 200:
-                    raise Exception(
-                        f"HTTP {resp.status_code} downloading {filename}"
-                    )
-
-                with open(dest, "wb") as f:
-                    for chunk in resp.iter_content(chunk_size=1024 * 256):
-                        if self._download_cancel:
-                            raise Exception("Download cancelled")
-                        if not chunk:
-                            continue
-                        f.write(chunk)
-                        downloaded_global += len(chunk)
-                        with self._lock:
-                            # Cap at 0.99 so the bar isn't pinned during the
-                            # final required-files check + atomic rename.
-                            self._download_progress = min(
-                                0.99, downloaded_global / TOTAL_EXPECTED_BYTES
-                            )
+                download_file(url, os.path.join(staging_dir, filename),
+                              on_bytes, lambda: self._download_cancel)
 
             for req in REQUIRED_FILES:
                 if not os.path.exists(os.path.join(staging_dir, req)):
