@@ -44,7 +44,7 @@ def _joiner(prev: str, last: str, line: str, longest: int, is_prose: bool, label
         # Wrapped lines are about as long as the box is wide; a menu has no punctuation
         full = len(last) >= max(6, 0.6 * longest)
         # もの / ひと are menu entries
-        if not space and last.endswith(_JAPANESE_GOES_ON) and not re.fullmatch("[ぁ-ん]{2}", last):
+        if not space and last.endswith(_JAPANESE_GOES_ON) and not re.fullmatch("(?![こそあど]の)[ぁ-ん]{2}", last):
             return space
         if last[-1] in _COMMAS or (is_prose and full) or (len(prev) >= 20 and not space):
             return space
