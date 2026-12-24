@@ -298,6 +298,9 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
     const wordTrail = useRef<number[]>([]);
     // ▶ presses made before the lookup that says where the word ends returned
     const pendingRight = useRef(0);
+    // A or Y pressed before the lookup returned: it means the word being looked up,
+    // not the one still on screen
+    const pendingPress = useRef<'a' | 'y' | null>(null);
     const lastScanOffset = useRef(initialOffset);
 
     const current = history[history.length - 1];
@@ -419,6 +422,9 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
     const highlightStart = resultIsCurrent ? result!.matchStart : -1;
     const highlightEnd = resultIsCurrent ? result!.matchEnd : -1;
     const cursor = current.kind === 'scan' ? current.offset : -1;
+    // A long text scrolls in its strip: keep the cursor in sight
+    const cursorRef = useRef<HTMLSpanElement>(null);
+    useEffect(() => { cursorRef.current?.scrollIntoView({ block: 'nearest' }); }, [cursor]);
 
     const entries = result?.entries || [];
     const noDictionaries = result?.success && result.hasDictionaries === false;
@@ -432,17 +438,37 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
         return null;
     };
 
-    const selectEntry = (index: number) => {
-        const next = Math.max(0, Math.min(entries.length - 1, index));
+    // ▲ ▼: next entry, but first through the rest of one that is longer than the
+    // popup, which could not be read with a controller otherwise
+    const stepEntry = (dir: 1 | -1) => {
+        const scroller = scrollRef.current;
+        if (!scroller) return;
+        const view = scroller.getBoundingClientRect();
+        const entry = entryRefs.current[selectedEntry]?.getBoundingClientRect();
+        if (entry) {
+            const hidden = dir > 0 ? entry.bottom - view.bottom : view.top - entry.top;
+            if (hidden > 4) {
+                scroller.scrollTop += dir * Math.min(hidden, view.height * 0.6);
+                return;
+            }
+        }
+        const next = selectedEntry + dir;
+        if (next < 0 || next >= entries.length) return;
         setSelectedEntry(next);
-        if (next === 0 && scrollRef.current) scrollRef.current.scrollTop = 0;
-        else entryRefs.current[next]?.scrollIntoView({ block: 'nearest' });
+        const el = entryRefs.current[next];
+        const long = (el?.getBoundingClientRect().height ?? 0) > view.height;
+        el?.scrollIntoView({ block: !long ? 'nearest' : dir > 0 ? 'start' : 'end' });
     };
 
     const navRef = useRef<(button: NavButton) => void>(() => {});
     navRef.current = (button: NavButton) => {
         setControllerActive(true);
-        if (button !== 'right') pendingRight.current = 0;
+        if (button !== 'right' && button !== 'a' && button !== 'y') pendingRight.current = 0;
+        pendingPress.current = null;
+        if ((button === 'a' || button === 'y') && resultFor.current !== current) {
+            pendingPress.current = button;
+            return;
+        }
         const base = current.kind === 'scan' ? current.offset : lastScanOffset.current;
         switch (button) {
             // L1/R1 move one character, the D-pad / sticks move one word
@@ -480,7 +506,7 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
             case 'up':
             case 'down':
                 if (entries.length > 0) {
-                    selectEntry(selectedEntry + (button === 'down' ? 1 : -1));
+                    stepEntry(button === 'down' ? 1 : -1);
                 } else if (scrollRef.current) {
                     scrollRef.current.scrollTop += button === 'down' ? 120 : -120;
                 }
@@ -514,7 +540,11 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
     useEffect(() => {
         if (pendingRight.current > 0 && resultIsCurrent) {
             pendingRight.current--;
+            const press = pendingPress.current;
             navRef.current('right');
+            pendingPress.current = press;
+        } else if (pendingPress.current && resultFor.current === current) {
+            navRef.current(pendingPress.current);
         }
     }, [result]);
 
@@ -568,6 +598,7 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
                     return (
                         <span
                             key={i}
+                            ref={i === cursor ? cursorRef : undefined}
                             onClick={() => { wordTrail.current = []; pendingRight.current = 0; scanAt(i); }}
                             style={{
                                 cursor: 'pointer',
