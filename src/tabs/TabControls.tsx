@@ -64,7 +64,8 @@ const NtfySettingsModal: VFC<{
                 <TextField
                     label="Access Token (optional)"
                     value={token}
-                    bIsPassword={true}
+                    // Steam's text field ignores bIsPassword but passes the type on
+                    {...{ type: "password" }}
                     bShowClearAction={true}
                     onChange={(e) => setToken(e.target.value)}
                 />
