@@ -311,7 +311,11 @@ def _translate_yes_no(line: str, source_lang: str, target_lang: str) -> Optional
     """はい, or はい　いいえ. Alone, NLLB makes "Yes, I did" of it, which is rejected."""
     line = line.strip()
     # The cursor of a menu: ▶はい
-    body = line.lstrip("▶►・●■ ")
+    body = line.lstrip("▶►・●■¡¿ ")
+    end = re.search(r"\s*[.!?。！？]*$", body)
+    body, end = body[:end.start()], end[0].strip()
+    if target_lang not in ("ja", "zh-CN", "zh-TW"):
+        end = end.replace("。", ".")
     words = _ANSWER_BREAK_RE.split(body)
     answers = [_lower(w, source_lang) for w in _YES_NO.get(source_lang, ())]
     out = []
@@ -325,7 +329,8 @@ def _translate_yes_no(line: str, source_lang: str, target_lang: str) -> Optional
             return None
         answer = _YES_NO[target_lang][answers.index(key)]
         out.append(_upper(answer, target_lang) if word.isupper() and len(word) > 1 else answer)
-    return line[:len(line) - len(body)] + "".join(out)
+    cursor = re.match(r"[▶►・●■ ]*", line)[0]
+    return cursor + "".join(out) + end
 
 
 def _split_lead(line: str):
@@ -338,7 +343,7 @@ def _split_lead(line: str):
 
 
 # John: Hey, over here! / 村長:よく来たな
-_SPEAKER_RE = re.compile(r"([^\s:][^:]{0,19}:)(?:\s+|(?=[\u3040-\u30ff\u3400-\u9fff]{4}))")
+_SPEAKER_RE = re.compile(r"([^\s:][^:]{0,19}:)(?:\s+|(?=[\u3040-\u30ff\u3400-\u9fff]{4}|[\u3040-\u30ff\u3400-\u9fff]+\W*$))")
 
 
 def _build_frags(body: str, was_caps: bool, lang: str) -> List[dict]:

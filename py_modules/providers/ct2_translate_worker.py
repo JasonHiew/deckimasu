@@ -87,7 +87,8 @@ def _has_oscillatory_repetition(tokens):
 def _tidy_spaces(s):
     """The model sometimes writes "I 'm leaving ." """
     s = re.sub(r"(?<=\w) (?='(?:m|s|re|ve|ll|d|t)\b(?!'))", "", s)
-    return re.sub(r"(?<=\S)[ ]+(?=[.,](?:\s|$))", "", s)
+    s = re.sub(r"(?<=\S)[ ]+(?=[.,](?:\s|$))", "", s)
+    return re.sub(r"(?<=[.!?])[ ]+[.!?]$", "", s)  # Who are you? !
 
 
 def _norm_for_copy(s):
@@ -99,9 +100,10 @@ def _is_dash_hallucination(src, out):
 
 
 _REPLY_RE = re.compile(r"(?<=[.!?…。！？])\s+[" + "".join(_DASH_PREFIXES) + r"]")
-# Not after Mr. / Mrs. / J.
-_NEXT_SENTENCE_RE = re.compile(
-    r"(?<=[.!?…。！？])(?<!\b[^\W\d_]\.)(?<!\b[^\W\d_]{2}\.)(?<!\bMrs\.)\s+(?=[^\W\d_]|[¿¡])")
+_NEXT_SENTENCE_RE = re.compile(r"(?<=[.!?…。！？])\s+(?=[^\W\d_]|[¿¡])")
+_TITLE_RE = re.compile(
+    r"\b(?:[^\W\d_]{1,2}|Mrs|Mme|Mlle|Dra|Sra|Srta|Prof|Capt|Kapt|Sgt|Gen|Col|Lord|проф|кап)\.$", re.I)
+_PAUSE_RE = re.compile(r"[,;:、，；：،]|[.!?…。！？]\s*\w")
 
 
 def _drop_invented_reply(src, out, is_short):
@@ -109,8 +111,11 @@ def _drop_invented_reply(src, out, is_short):
     "- Come stai? - Bene.", with a dash and a made-up reply."""
     if not any(dash in src for dash in _DASH_LIKE_PREFIXES):
         out = _REPLY_RE.split(out)[0]
-    if is_short and len(re.findall(r"[.!?…。！？]+", src)) <= 1:
-        out = _NEXT_SENTENCE_RE.split(out)[0]
+    # "Wait, who are you?" may well become two sentences
+    if is_short and not _PAUSE_RE.search(src):
+        for m in _NEXT_SENTENCE_RE.finditer(out):
+            if not _TITLE_RE.search(out[:m.start()]):
+                return out[:m.start()]
     return out
 
 
@@ -299,7 +304,7 @@ def main():
                 elif input_token_count <= 4:
                     # The score is an average: a right answer of one word (Wald,
                     # "Forest") scores as low as a wrong one of many
-                    lowest = -1.0
+                    lowest = -1.1 if len(tokens) <= 4 else -1.0
                     if len(tokens) <= 2:
                         lowest = -1.8
                     elif text != full:
