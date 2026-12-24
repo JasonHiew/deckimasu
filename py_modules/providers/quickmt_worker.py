@@ -18,6 +18,7 @@ _SENTENCE_END = re.compile(r"(?<=[。！？!?])")
 # A line of a conversation log: 主人公「おはよう」
 _LOG_LINE = re.compile(r"[^「『」』。]{0,12}[「『]")
 _LIST_ENTRY = re.compile(r"[・•●▶►◆■□]|\d{1,2}[.．)）](?!\d)")
+_JAPANESE = re.compile(r"[\u3041-\u30fa\u3400-\u9fff\uff66-\uff9d]")
 _PUNCTUATION = re.compile(r"[。、！？!?…,]")
 # 伝説の / 勇者 and 敵を / 倒せ go on, たたかう / まほう / どうぐ do not
 _GOES_ON = tuple("をにはがのとでへもなたて")
@@ -80,9 +81,14 @@ class QuickMT:
         out = []
         for text in texts:
             entries = []
-            for sentences in prepare(text):
+            # A box without any Japanese comes back unchanged
+            for sentences in prepare(text) if _JAPANESE.search(text) else []:
                 entry = []
                 entries.append(entry)
+                # Given "100" the model writes "100 100", given OPTIONS "The Opts"
+                if not any(_JAPANESE.search(s) for s in sentences):
+                    entry.append(" ".join(sentences))
+                    continue
                 for sentence in sentences:
                     pieces.append(self.src.encode(sentence, out_type=str))
                     owner.append(entry)
