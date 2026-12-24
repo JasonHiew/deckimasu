@@ -148,6 +148,8 @@ export class Input {
 
     private overlayVisible = false;
     private waitingForRelease = false;
+    // The whole shortcut was down and some button of it still is
+    private comboNotReleased = false;
 
     // Track previous buttons state
     private previousButtons: Button[] = [];
@@ -386,6 +388,7 @@ export class Input {
             this.stopProgressAnimation();
             this.inCooldown = false;
             this.waitingForRelease = false;
+            this.comboNotReleased = false;
             this.touchStartTime = null;
             this.leftTouchpadTouched = false;
             this.rightTouchpadTouched = false;
@@ -445,6 +448,7 @@ export class Input {
         logger.info('Input', `Setting input mode to ${InputMode[mode]}`);
         this.inputMode = mode;
         this.inCooldown = false;
+        this.comboNotReleased = false;
         this.waitingForRelease = false;
         this.touchStartTime = null;
         this.leftTouchpadTouched = false;
@@ -543,8 +547,8 @@ export class Input {
         this.notifyProgressListeners({ active: false, progress: 0, forDismiss: this.overlayVisible });
     }
 
-    // Whether the buttons of the current input mode are all down
-    private isShortcutHeld(buttons: Button[]): boolean {
+    // The buttons of the current input mode
+    private shortcutButtons(): Button[] {
         const required: Record<InputMode, Button[]> = {
             [InputMode.L4_BUTTON]: [Button.L4],
             [InputMode.R4_BUTTON]: [Button.R4],
@@ -557,8 +561,13 @@ export class Input {
             [InputMode.R3_BUTTON]: [Button.R3],
             [InputMode.L3_R3_COMBO]: [Button.L3, Button.R3],
         };
-        const needed = required[this.inputMode];
-        return needed !== undefined && needed.every(b => buttons.includes(b));
+        return required[this.inputMode] ?? [];
+    }
+
+    // Whether the buttons of the current input mode are all down
+    private isShortcutHeld(buttons: Button[]): boolean {
+        const needed = this.shortcutButtons();
+        return needed.length > 0 && needed.every(b => buttons.includes(b));
     }
 
     private OnButtonsPressed(buttons: Button[]): void {
@@ -568,6 +577,9 @@ export class Input {
             logger.debug('Input', 'Plugin is disabled, ignoring input');
             return;
         }
+
+        if (this.isShortcutHeld(buttons)) this.comboNotReleased = true;
+        else if (!this.shortcutButtons().some(b => buttons.includes(b))) this.comboNotReleased = false;
 
         // Enforce cooldown by timestamp
         if (this.inCooldown) {
@@ -591,8 +603,9 @@ export class Input {
             }
         }
 
-        // Quick toggle: when overlay is visible and in combo mode, single right button toggles overlay
-        if (this.quickToggleEnabled && this.overlayVisible && !this.waitingForRelease) {
+        // Quick toggle: when overlay is visible and in combo mode, single right button toggles overlay.
+        // Not while letting go of the combo: there the left button is just up first
+        if (this.quickToggleEnabled && this.overlayVisible && !this.waitingForRelease && !this.comboNotReleased) {
             let rightOnlyPressed = false;
             let rightButtonName = '';
 
@@ -627,6 +640,7 @@ export class Input {
                 this.clearCooldownTimeoutId = setTimeout(() => {
                     this.inCooldown = false;
                     this.clearCooldownTimeoutId = null;
+                    this.pressAfterCooldown();
                 }, this.cooldownDuration);
                 return;
             }
@@ -653,6 +667,14 @@ export class Input {
 
         // Handle button press
         this.handleButtonCombination(buttonPressed);
+    }
+
+    // A press during the cooldown was skipped and, while it is held, not reported
+    // again: start its hold now (e.g. the right button of a combo came first)
+    private pressAfterCooldown(): void {
+        if (this.enabled && this.isShortcutHeld(Array.from(this.currentlyPressedButtons))) {
+            this.handleButtonCombination(true);
+        }
     }
 
     // Handle button press (works for all input modes)
@@ -685,6 +707,7 @@ export class Input {
                             this.inCooldown = false;
                             this.waitingForRelease = false;
                             this.clearCooldownTimeoutId = null;
+                            this.pressAfterCooldown();
                         }, this.cooldownDuration);
                     }
                     this.timeoutId = null;
