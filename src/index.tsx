@@ -10,7 +10,8 @@ import {
     PanelSection,
     PanelSectionRow,
     staticClasses,
-    Tabs
+    Tabs,
+    useQuickAccessVisible
 } from "@decky/ui";
 
 import {
@@ -68,6 +69,9 @@ const IconBookmark = () => (
 // Main plugin component
 const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
     const { settings, initialized } = useSettings();
+    // The panel stays mounted after the menu closes (alwaysRender), so everything
+    // that polls has to stop by itself
+    const panelVisible = useQuickAccessVisible();
     const [overlayVisible, setOverlayVisible] = useState<boolean>(logic.isOverlayVisible());
     const [inputDiagnostics, setInputDiagnostics] = useState<any>(null);
     const [providerStatus, setProviderStatus] = useState<any>(null);
@@ -94,6 +98,7 @@ const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
             setOverlayVisible(false);
             return;
         }
+        if (!panelVisible) return;
 
         const checkOverlayState = () => {
             setOverlayVisible(logic.isOverlayVisible());
@@ -105,7 +110,7 @@ const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
         return () => {
             clearInterval(intervalId);
         };
-    }, [logic, settings.enabled]);
+    }, [logic, settings.enabled, panelVisible]);
 
     const probeReachability = useCallback(async () => {
         const s = settingsRef.current;
@@ -139,13 +144,14 @@ const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
     }, [probeReachability]);
 
     useEffect(() => {
+        if (!panelVisible) return;
         fetchProviderStatus();
         const intervalId = setInterval(fetchProviderStatus, 10000);
 
         return () => {
             clearInterval(intervalId);
         };
-    }, [fetchProviderStatus]);
+    }, [fetchProviderStatus, panelVisible]);
 
     useEffect(() => {
         if (currentTabRoute === 'main') fetchProviderStatus();
@@ -157,7 +163,7 @@ const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
 
     // Refresh diagnostics while debug mode is on
     useEffect(() => {
-        if (!settings.debugMode) return;
+        if (!settings.debugMode || !panelVisible) return;
 
         const refreshDiagnostics = () => {
             const diagnostics = logic.getInputDiagnostics();
@@ -175,7 +181,7 @@ const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
         return () => {
             clearInterval(intervalId);
         };
-    }, [settings.debugMode, logic]);
+    }, [settings.debugMode, logic, panelVisible]);
 
     // Show loading state if not initialized
     if (!initialized) {
@@ -251,7 +257,6 @@ const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
 
 // Activation Indicator component
 const HoldActivationIndicator: VFC<{ logic: GameTranslatorLogic }> = ({logic}) => {
-    const {settings} = useSettings();
     const [progressInfo, setProgressInfo] = useState<ProgressInfo>({
         active: false,
         progress: 0,
@@ -304,13 +309,14 @@ const HoldActivationIndicator: VFC<{ logic: GameTranslatorLogic }> = ({logic}) =
         if (!progressInfo.active) return "";
 
         const action = progressInfo.forDismiss ? "Dismiss" : "Translate";
-        const timeRequired = `${(progressInfo.forDismiss ? settings.holdTimeDismiss : settings.holdTimeTranslate) / 1000}s`;
+        const timeRequired = `${(progressInfo.forDismiss ? logic.getHoldTimeDismiss() : logic.getHoldTimeTranslate()) / 1000}s`;
 
         return `Hold to ${action} (${timeRequired})`;
     };
 
-    // Only show the indicator if the plugin is enabled
-    if (!settings.enabled) {
+    // Only show the indicator if the plugin is enabled. Read from the logic: the
+    // settings here are a copy from startup and miss changes made in the panel
+    if (!logic.isEnabled()) {
         return null;
     }
 

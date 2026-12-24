@@ -150,7 +150,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     enabled: serverSettings.enabled,
                     holdTimeTranslate: serverSettings.hold_time_translate,
                     holdTimeDismiss: serverSettings.hold_time_dismiss,
-                    confidenceThreshold: serverSettings.confidence_threshold || 0.6, // Add default if not present
+                    confidenceThreshold: serverSettings.confidence_threshold ?? 0.6, // Add default if not present
                     rapidocrConfidence: serverSettings.rapidocr_confidence ?? 0.5, // RapidOCR confidence (0.0-1.0)
                     rapidocrBoxThresh: serverSettings.rapidocr_box_thresh ?? 0.5, // RapidOCR box threshold (0.0-1.0)
                     rapidocrUnclipRatio: serverSettings.rapidocr_unclip_ratio ?? 1.6, // RapidOCR unclip ratio (1.0-3.0)
@@ -195,7 +195,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 logic.setEnabled(serverSettings.enabled);
                 logic.setHoldTimeTranslate(serverSettings.hold_time_translate);
                 logic.setHoldTimeDismiss(serverSettings.hold_time_dismiss);
-                logic.setConfidenceThreshold(serverSettings.confidence_threshold || 0.6); // Set in logic
+                logic.setConfidenceThreshold(serverSettings.confidence_threshold ?? 0.6); // Set in logic
                 logic.setPauseGameOnOverlay(serverSettings.pause_game_on_overlay || false); // Set pause on overlay setting
                 logic.setQuickToggleEnabled(serverSettings.quick_toggle_enabled || false); // Set quick toggle setting
                 logger.setEnabled(serverSettings.debug_mode || false); // Set debug mode for logger
@@ -218,7 +218,13 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 logic.setLiveSubtitles(serverSettings.live_subtitles ?? false);
 
                 logger.info('SettingsContext', 'All settings loaded successfully');
-                logger.logObject('SettingsContext', 'Settings', mappedSettings);
+                logger.logObject('SettingsContext', 'Settings', {
+                    ...mappedSettings,
+                    googleApiKey: !!mappedSettings.googleApiKey,
+                    geminiApiKey: !!mappedSettings.geminiApiKey,
+                    ntfyTopic: !!mappedSettings.ntfyTopic,
+                    ntfyToken: !!mappedSettings.ntfyToken,
+                });
             } else {
                 logger.error('SettingsContext', 'Failed to load settings');
             }
