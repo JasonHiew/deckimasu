@@ -1851,17 +1851,12 @@ class Plugin:
         try:
             _processing_lock = True
 
-            # Sanitize and default app name
-            if not app_name or app_name.strip().lower() == "null":
-                app_name = "Decky-Screenshot"
-            else:
-                app_name = app_name.replace(":", " ").replace("/", " ").strip()
-
-            # Build filename
+            # The game's name stays out of the file name: a long Japanese title goes
+            # over the 255-byte limit, and quotes confuse gst-launch
             timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
             os.makedirs(self._screenshotPath, exist_ok=True)
             self._purge_stale_screenshots()
-            screenshot_path = f"{self._screenshotPath}/{app_name}_{timestamp}.png"
+            screenshot_path = f"{self._screenshotPath}/screenshot_{timestamp}.png"
             logger.debug(f"Screenshot path: {screenshot_path}")
 
             uid = os.getuid()
@@ -1961,10 +1956,17 @@ class Plugin:
             )
         logger.debug(f"GStreamer command: {cmd}")
 
+        small_frames = 0
         for attempt in range(1, MAX_ATTEMPTS + 1):
             if attempt > 1:
                 await asyncio.sleep(0.3)
                 logger.info(f"Retrying screenshot capture (attempt {attempt}/{MAX_ATTEMPTS})")
+
+            if not self._has_pngenc and self._fallback_dims is None:
+                self._fallback_dims = await self._probe_fallback_dims(env)
+                if self._fallback_dims is None:
+                    logger.warning(f"Attempt {attempt}: no capture resolution available")
+                    continue
 
             if self._has_pngenc and os.path.exists(screenshot_path):
                 try:
@@ -2042,8 +2044,14 @@ class Plugin:
 
                 size = os.path.getsize(screenshot_path)
                 if size < MIN_VALID_SIZE:
-                    logger.warning(f"Attempt {attempt}: screenshot too small ({size} bytes, min {MIN_VALID_SIZE}) - likely corrupted frame")
-                    continue
+                    # A few lines of text on a black screen are this small too. A bad
+                    # frame is a one-off, so take it when the next one agrees
+                    if self._png_has_content(screenshot_path):
+                        small_frames += 1
+                    if small_frames < 2:
+                        logger.warning(f"Attempt {attempt}: screenshot too small ({size} bytes, min {MIN_VALID_SIZE}) - likely corrupted frame")
+                        continue
+                    logger.info(f"Attempt {attempt}: small again ({size} bytes), using it: the screen is mostly empty")
 
                 base64_data = get_base64_image(screenshot_path)
                 if not base64_data:
@@ -2057,7 +2065,7 @@ class Plugin:
                 expected_bytes = fw * fh * 3
                 if len(out) != expected_bytes:
                     # Source resolution changed (may be dock/undock) - invalidate cache
-                    logger.warning(f"Attempt {attempt}: raw size {len(out)} != expected {expected_bytes} for {fw}x{fh}; re-probing dims next call")
+                    logger.warning(f"Attempt {attempt}: raw size {len(out)} != expected {expected_bytes} for {fw}x{fh}; re-probing dims")
                     self._fallback_dims = None
                     continue
 
@@ -2112,7 +2120,7 @@ class Plugin:
             return {"path": "", "base64": ""}
 
         size = os.path.getsize(screenshot_path)
-        if size < MIN_VALID_SIZE:
+        if size < MIN_VALID_SIZE and not self._png_has_content(screenshot_path):
             logger.warning(f"spectacle screenshot too small ({size} bytes, min {MIN_VALID_SIZE})")
             self._capture_backend = None
             return {"path": "", "base64": ""}
@@ -2187,7 +2195,7 @@ class Plugin:
                 pass
 
             size = os.path.getsize(screenshot_path)
-            if size < MIN_VALID_SIZE:
+            if size < MIN_VALID_SIZE and not self._png_has_content(screenshot_path):
                 logger.warning(f"portal screenshot too small ({size} bytes, min {MIN_VALID_SIZE})")
                 self._capture_backend = None
                 return {"path": "", "base64": ""}
@@ -2325,7 +2333,8 @@ class Plugin:
                 pid = stdout.strip()
 
             if not pid:
-                cmd = ["pgrep", "-f", f"GameId={appid}"]
+                # --oldest: the game's own processes match too, and only one pid is wanted
+                cmd = ["pgrep", "--oldest", "--full", f"GameId={appid}\\b"]
                 with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
                     stdout, stderr = p.communicate()
                     pid = stdout.strip()
@@ -2550,7 +2559,34 @@ class Plugin:
             return 0, 0
         return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
 
+    @staticmethod
+    def _png_has_content(path):
+        """False for a cut-off file or an even, one-colour frame. Those compress about
+        1000 to 1, and any text on the screen takes more."""
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            return False
+        if data[:8] != b"\x89PNG\r\n\x1a\n" or b"IEND" not in data[-12:]:
+            return False
+        width, height = struct.unpack(">II", data[16:24])
+        channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(data[25], 3)
+        raw_size = width * height * channels * data[24] // 8
+        return len(data) > raw_size // 700
+
+    @staticmethod
+    def _png_complete(path):
+        """gamescope writes the file bit by bit; the last chunk is IEND."""
+        try:
+            with open(path, "rb") as f:
+                f.seek(-12, os.SEEK_END)
+                return b"IEND" in f.read()
+        except OSError:
+            return False
+
     _gamescope_capture_ok: bool = None  # None until tried
+    _gamescope_failures: int = 0
 
     async def _gamescope_screenshot(self, path):
         """Game-only screenshot through gamescope. The PipeWire capture includes
@@ -2572,14 +2608,12 @@ class Plugin:
         except (OSError, asyncio.TimeoutError) as e:
             logger.info(f"gamescope screenshot unavailable: {e}")
             return False
-        # gamescope writes the file after the command returns; wait until it settles
-        last = -1
+        # gamescope writes the file after the command returns; wait until it is
+        # whole. Its size says nothing: a dark or loading screen is a small file
         for _ in range(40):
             await asyncio.sleep(0.05)
-            size = os.path.getsize(path) if os.path.exists(path) else -1
-            if size > 30_000 and size == last:
+            if self._png_complete(path):
                 return True
-            last = size
         return False
 
     async def live_capture(self, app_name: str = ""):
@@ -2591,9 +2625,17 @@ class Plugin:
             self._purge_stale_screenshots()
             candidate = f"{self._screenshotPath}/live_{datetime.now().strftime('%H-%M-%S_%f')}.png"
             ok = await self._gamescope_screenshot(candidate)
-            if self._gamescope_capture_ok is None:
-                logger.info(f"Live capture via gamescope: {'yes' if ok else 'no, using PipeWire'}")
-                self._gamescope_capture_ok = ok
+            if ok:
+                if self._gamescope_capture_ok is None:
+                    logger.info("Live capture via gamescope: yes")
+                self._gamescope_capture_ok = True
+            elif self._gamescope_capture_ok is None:
+                # One miss (a busy moment, a game starting) must not settle it: the
+                # PipeWire capture has the live labels in it
+                self._gamescope_failures += 1
+                if self._gamescope_failures >= 3:
+                    logger.info("Live capture via gamescope: no, using PipeWire")
+                    self._gamescope_capture_ok = False
             if ok:
                 path = candidate
             elif os.path.exists(candidate):
