@@ -779,9 +779,14 @@ class HidrawButtonMonitor:
 
 class TritonHidrawMonitor:
     VALVE_VID = 0x28DE
-    PROTEUS_PID = 0x1304
-    NEREID_PID = 0x1305
-    REPORT_ID_INPUT = 0x42
+    # Steam Controller (2026) on a cable, over Bluetooth, on its dongle and on the
+    # Steam Machine's receiver, as in the kernel's hid-steam.c
+    DEVICE_RE = re.compile(r"^HID_ID=\w+:0*28DE:0*(1302|1303|1304|1305)$", re.MULTILINE)
+    # Both reports start with the same button bits
+    INPUT_REPORT_IDS = (0x42, 0x45)
+    REPORT_ID_WIRELESS_EVENT = 0x79
+    WIRELESS_EVENT_DISCONNECT = 1
+    RESCAN_INTERVAL = 5.0
     PACKET_SIZE = 64
 
     BUTTONS = {
@@ -819,9 +824,7 @@ class TritonHidrawMonitor:
             try:
                 with open(f'/sys/class/hidraw/hidraw{i}/device/uevent') as f:
                     content = f.read().upper()
-                if '28DE' not in content:
-                    continue
-                if '1304' in content or '1305' in content:
+                if self.DEVICE_RE.search(content):
                     found.append(path)
                     logger.debug(f"Found Triton hidraw candidate at {path}")
             except Exception as e:
@@ -884,9 +887,18 @@ class TritonHidrawMonitor:
         logger.info("TritonHidrawMonitor loop started")
         reconnect_delay = 2.0
         max_errors = 10
+        next_scan = time.monotonic() + self.RESCAN_INTERVAL
 
         while self.running:
             try:
+                # E.g. the cable is plugged in while the dongle is there as well
+                if self.initialized and time.monotonic() >= next_scan:
+                    next_scan = time.monotonic() + self.RESCAN_INTERVAL
+                    if set(self.find_devices()) != set(self.device_paths):
+                        logger.info("Triton devices changed, reopening")
+                        self._close_devices()
+                        self.initialized = False
+
                 if not self.initialized or not self.device_fds:
                     if not self.initialize_device():
                         self._stop.wait(reconnect_delay)
@@ -909,9 +921,16 @@ class TritonHidrawMonitor:
                             self._stop.wait(reconnect_delay)
                         break
 
-                    if len(data) >= 6 and data[0] == self.REPORT_ID_INPUT:
+                    if len(data) >= 6 and data[0] in self.INPUT_REPORT_IDS:
                         self._process_packet(data)
                         self.error_count = 0
+                    elif (len(data) >= 2 and data[0] == self.REPORT_ID_WIRELESS_EVENT
+                            and data[1] == self.WIRELESS_EVENT_DISCONNECT):
+                        # The controller is off but its dongle stays: nothing
+                        # else says that the buttons are not held any more
+                        with self.lock:
+                            self.current_buttons = set()
+                        self.last_buttons = 0
 
             except Exception as e:
                 logger.error(f"Unexpected error in Triton monitor loop: {e}")
