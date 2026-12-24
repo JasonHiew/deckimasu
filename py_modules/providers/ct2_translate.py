@@ -12,7 +12,9 @@ from typing import List, Optional
 
 from .base import TranslationProvider, ProviderType
 from .nllb_downloader import NLLB_LANG_MAP, NLLBDownloader
-from .language_detection import CJK_FAMILIES, dominant_family, family_of, flores_families
+from .language_detection import (
+    CJK_FAMILIES, dominant_family, family_of, flores_families, letter_families,
+)
 from . import python_runtime
 
 logger = logging.getLogger(__name__)
@@ -203,6 +205,15 @@ def _lid_eligible(text: str) -> bool:
     return True
 
 
+def _has_source_words(text: str, src_fams: set) -> bool:
+    """Games mix scripts: HP回復, EXP 획득, BOSS战. Latin has more letters there,
+    but the word to translate is in the source script. A stray misread letter in
+    an English line is not enough."""
+    counts = letter_families(text)
+    own = sum(n for f, n in counts.items() if f in src_fams)
+    return own * 5 >= sum(counts.values()) - own
+
+
 def _route_line(text: str, src_code: str, tgt_code: str):
     src_fams = flores_families(NLLB_LANG_MAP.get(src_code, ""))
     tgt_fams = flores_families(NLLB_LANG_MAP.get(tgt_code, ""))
@@ -221,6 +232,8 @@ def _route_line(text: str, src_code: str, tgt_code: str):
                     on[tgt_code] = ("passthrough", None)
                 return "lid", {"cands": cands, "on": on,
                                "default": ("translate", src_code)}
+        return "translate", src_code
+    if fam == "Latin" and _has_source_words(text, src_fams):
         return "translate", src_code
     if fam in tgt_fams:
         # Already target language
