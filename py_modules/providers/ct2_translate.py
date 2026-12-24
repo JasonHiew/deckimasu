@@ -43,10 +43,12 @@ _SHORT_TEXT_CHAR_LIMIT = 20
 # 5 chars are rejected so "Mr." and "e.g." don't get split.
 _SENTENCE_END_RE = re.compile(r"[.!?。！？।؟]+[\s　]+")
 
-# Not the end of a sentence: Dr. Smith, J. Smith, Nr. 5
+# Not the end of a sentence: Dr. Smith, J. Smith, Nr. 5. Matched together with
+# the first character after it
 _ABBREVIATION_RE = re.compile(
-    r"(?:^|[\s(\"'])(?:[^\W\d_]|Mr|Mrs|Ms|Mme|Dr|Dra|Sr|Sra|Hr|Fr|St|Prof|Jr|Lt|Sgt|Capt|Gen|Col"
-    r"|No|Nr|Lv|vs|Др|Mt)\.$")
+    r"(?:^|[\s(\"'])(?:"
+    r"(?:[^\W\d_]|Mr|Mrs|Ms|Mme|Dr|Dra|Sr|Sra|Hr|Fr|St|Prof|Jr|Lt|Sgt|Capt|Gen|Col|vs|Др|Mt)\..?"
+    r"|(?:No|Nr|Lv)\.\d)$")
 
 # Japanese and Chinese have no space after a sentence. Given several at once,
 # NLLB often leaves out the last one. Not before a closing quote, as in 「誰だ！」と
@@ -264,7 +266,7 @@ def _route_line(text: str, src_code: str, tgt_code: str):
 
 def _build_frags(body: str, was_caps: bool) -> List[dict]:
     fragments = [body]
-    split = _split_sentences(body)
+    split = _split_sentences(body, was_caps)
     if len(split) > 1:
         fragments = split
     frags = []
@@ -278,7 +280,7 @@ def _build_frags(body: str, was_caps: bool) -> List[dict]:
     return frags
 
 
-def _split_sentences(text: str) -> List[str]:
+def _split_sentences(text: str, was_caps: bool = False) -> List[str]:
     text = text.strip()
     if not text:
         return []
@@ -287,11 +289,16 @@ def _split_sentences(text: str) -> List[str]:
     ends = {m.end() for regex in (_SENTENCE_END_RE, _CJK_SENTENCE_END_RE) for m in regex.finditer(text)}
     for end in sorted(ends):
         candidate = text[start:end].rstrip()
+        following = text[end:end + 1]
+        # Text in capitals arrives in lower case
+        cased = candidate.title() if was_caps else candidate
         # Drop tiny pieces so "Mr." and "e.g." don't split.
-        if len(candidate) < 5 or _ABBREVIATION_RE.search(candidate):
+        if len(candidate) < 5 or _ABBREVIATION_RE.search(cased + following):
             continue
         # "But... why?" is one sentence
-        if text[end:end + 1].islower() or (len(candidate) < 10 and candidate.endswith("..")):
+        if following.islower() and not was_caps:
+            continue
+        if len(candidate) < 10 and candidate.endswith(".."):
             continue
         sentences.append(candidate)
         start = end
@@ -476,10 +483,10 @@ class CT2TranslateProvider(TranslationProvider):
 
     def _retry_whole_lines(self, lines_meta, fallback_flags, tgt_nllb):
         """One word alone ("Nein!") is often rejected, but fine with the rest of
-        its line. Long lines keep their sentences: whole, they would lose some."""
+        its line. Longer lines keep their sentences: whole, they would lose some."""
         retry = [
             lm for lm in lines_meta
-            if len(lm["frags"]) > 1 and len(lm["body"]) < _RETRY_WHOLE_CHAR_LIMIT
+            if len(lm["frags"]) == 2 and len(lm["body"]) < _RETRY_WHOLE_CHAR_LIMIT
             and any(fallback_flags[fe["idx"]] for fe in lm["frags"])
         ]
         if not retry:
