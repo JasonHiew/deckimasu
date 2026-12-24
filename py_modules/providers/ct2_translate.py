@@ -36,14 +36,17 @@ _SKIP_TRANSLATE_TOKENS = {
 
 _SHORT_TEXT_CHAR_LIMIT = 20
 
-# NLLB was trained on single sentences and the decoder is O(n^2) in length,
-# so splitting long inputs is a real speed win. In-batch dedup covers the
-# extra fragments.
-_SPLIT_SENTENCES_CHAR_LIMIT = 60
-
+# NLLB was trained on single sentences: given two or three short ones it often
+# leaves out the last. Splitting is faster too (the decoder is O(n^2) in length),
+# and in-batch dedup covers the extra fragments.
 # End punctuation + whitespace (ASCII and CJK). Candidates shorter than
 # 5 chars are rejected so "Mr." and "e.g." don't get split.
-_SENTENCE_END_RE = re.compile(r"[.!?。！？]+[\s　]+")
+_SENTENCE_END_RE = re.compile(r"[.!?。！？।؟]+[\s　]+")
+
+# Not the end of a sentence: Dr. Smith, J. Smith, Nr. 5
+_ABBREVIATION_RE = re.compile(
+    r"(?:^|[\s(\"'])(?:[^\W\d_]|Mr|Mrs|Ms|Mme|Dr|Dra|Sr|Sra|Hr|Fr|St|Prof|Jr|Lt|Sgt|Capt|Gen|Col"
+    r"|No|Nr|Lv|vs|Др|Mt)\.$")
 
 # Japanese and Chinese have no space after a sentence. Given several at once,
 # NLLB often leaves out the last one. Not before a closing quote, as in 「誰だ！」と
@@ -54,6 +57,8 @@ _CJK_SENTENCE_END_RE = re.compile(
 # a sentence is still above _CLAUSE_SPLIT_MIN_CHARS after the first pass.
 _CLAUSE_BREAK_RE = re.compile(r"[,;、，；][\s　]+")
 _CLAUSE_SPLIT_MIN_CHARS = 80
+
+_RETRY_WHOLE_CHAR_LIMIT = 60
 
 _SENTENCE_ENDERS = set(".!?。！？।…")
 _TRAILING_ENDERS = ".!?。！？।…"
@@ -259,16 +264,16 @@ def _route_line(text: str, src_code: str, tgt_code: str):
 
 def _build_frags(body: str, was_caps: bool) -> List[dict]:
     fragments = [body]
-    if len(body) >= _SPLIT_SENTENCES_CHAR_LIMIT or _CJK_SENTENCE_END_RE.search(body):
-        split = _split_sentences(body)
-        if len(split) > 1:
-            fragments = split
+    split = _split_sentences(body)
+    if len(split) > 1:
+        fragments = split
     frags = []
     for f in fragments:
+        source = f.upper() if was_caps else f
         if was_caps:
             f = _sentence_case(f)
         f, punct_added = _append_terminal_punct(f)
-        frags.append({"text": f, "caps": was_caps,
+        frags.append({"text": f, "source": source, "caps": was_caps,
                       "punct": punct_added, "idx": None})
     return frags
 
@@ -283,7 +288,10 @@ def _split_sentences(text: str) -> List[str]:
     for end in sorted(ends):
         candidate = text[start:end].rstrip()
         # Drop tiny pieces so "Mr." and "e.g." don't split.
-        if len(candidate) < 5:
+        if len(candidate) < 5 or _ABBREVIATION_RE.search(candidate):
+            continue
+        # "But... why?" is one sentence
+        if text[end:end + 1].islower() or (len(candidate) < 10 and candidate.endswith("..")):
             continue
         sentences.append(candidate)
         start = end
@@ -466,6 +474,30 @@ class CT2TranslateProvider(TranslationProvider):
             self._translate_batch_sync, texts, source_lang, target_lang
         )
 
+    def _retry_whole_lines(self, lines_meta, fallback_flags, tgt_nllb):
+        """One word alone ("Nein!") is often rejected, but fine with the rest of
+        its line. Long lines keep their sentences: whole, they would lose some."""
+        retry = [
+            lm for lm in lines_meta
+            if len(lm["frags"]) > 1 and len(lm["body"]) < _RETRY_WHOLE_CHAR_LIMIT
+            and any(fallback_flags[fe["idx"]] for fe in lm["frags"])
+        ]
+        if not retry:
+            return
+        result = self._send_command({
+            "cmd": "translate",
+            "texts": [lm["body"] for lm in retry],
+            "src_langs": [lm["tag"] for lm in retry],
+            "tgt_lang": tgt_nllb,
+        })
+        if not result.get("ok"):
+            return
+        for lm, out, rejected in zip(
+            retry, result.get("translations") or [], result.get("fallbacks") or []
+        ):
+            if not rejected and out.strip():
+                lm["whole"] = out.upper() if lm["caps"] else out
+
     def _translate_batch_sync(
         self, texts: List[str], source_lang: str, target_lang: str
     ) -> List[str]:
@@ -529,6 +561,7 @@ class CT2TranslateProvider(TranslationProvider):
                 else:
                     lines_meta.append({"orig": line, "sep": sep,
                                        "kind": "translate",
+                                       "body": body, "caps": was_caps,
                                        "frags": _build_frags(body, was_caps),
                                        "tag": NLLB_LANG_MAP.get(route) or src_nllb})
             slots.append({"source": t, "kind": "translate",
@@ -635,6 +668,8 @@ class CT2TranslateProvider(TranslationProvider):
             unique_translations = []
             fallback_flags = []
 
+        self._retry_whole_lines(lines_meta, fallback_flags, tgt_nllb)
+
         translations = []
         for slot in slots:
             if slot["kind"] == "skip":
@@ -646,20 +681,25 @@ class CT2TranslateProvider(TranslationProvider):
                 if lm["kind"] != "translate":
                     parts.append(lm["sep"] + lm["orig"])
                     continue
+                if lm.get("whole"):
+                    translated_lines += 1
+                    parts.append(lm["sep"] + lm["whole"])
+                    continue
                 pieces = []
-                failed = False
+                failed = 0
                 for fe in lm["frags"]:
                     out = unique_translations[fe["idx"]]
                     if fallback_flags[fe["idx"]] or not out or not out.strip():
-                        failed = True
-                        break
+                        failed += 1
+                        pieces.append(fe["source"])
+                        continue
                     if fe["punct"]:
                         out = out.rstrip().rstrip(_TRAILING_ENDERS).rstrip()
                     if fe["caps"]:
                         out = out.upper()
                     pieces.append(out)
-                # keep the whole line when rejected
-                if failed:
+                # A rejected sentence stays as it is, the others are still useful
+                if failed == len(lm["frags"]):
                     parts.append(lm["sep"] + lm["orig"])
                 else:
                     translated_lines += 1
