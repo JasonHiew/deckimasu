@@ -1,8 +1,5 @@
 // Overlay.tsx - Handles overlay components and UI
 
-import { findModuleChild } from "@decky/ui";
-
-
 import { VFC, useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { TranslatedRegion } from "./TextTranslator";
 import { logger } from "./Logger";
@@ -12,42 +9,11 @@ import type { FontStyleOption } from "./fonts";
 import { DictionaryPopup, DictionaryPopupHandle } from "./dictionary/DictionaryPopup";
 import { FuriganaSegments, annotateTexts, getShowFurigana } from "./dictionary/furigana";
 import type { NavButton } from "./Input";
+import { CompositionRequest, UIComposition } from "./composition";
+
+export { CompositionRequest, UIComposition };
 
 export type HorizontalTextAlignment = 'left' | 'right' | 'center' | 'justify';
-
-// UI Composition for overlay
-export enum UIComposition {
-    Hidden = 0,
-    Notification = 1,
-    Overlay = 2,
-    Opaque = 3,
-    OverlayKeyboard = 4,
-}
-
-const useUIComposition: (composition: UIComposition) => void = findModuleChild(
-    (m) => {
-        if (typeof m !== "object") return undefined;
-        for (let prop in m) {
-            if (
-                typeof m[prop] === "function" &&
-                m[prop].toString().includes("AddMinimumCompositionStateRequest") &&
-                m[prop].toString().includes("ChangeMinimumCompositionStateRequest") &&
-                m[prop].toString().includes("RemoveMinimumCompositionStateRequest") &&
-                !m[prop].toString().includes("m_mapCompositionStateRequests")
-            ) {
-                return m[prop];
-            }
-        }
-    }
-);
-
-// Mountable component that holds a composition state request.
-// When unmounted, the hook cleanup calls RemoveMinimumCompositionStateRequest,
-// fully releasing the request so Steam's own UI sections can get input focus.
-export const CompositionRequest: VFC<{ level: UIComposition }> = ({ level }) => {
-    useUIComposition(level);
-    return null;
-};
 
 // Enhanced ImageState to handle translated text regions
 export class ImageState {
