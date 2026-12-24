@@ -35,6 +35,10 @@ export class GameTranslatorLogic {
     private hideIdenticalTranslations: boolean = false;
     private currentRunId: number = 0;
     private sendingToPhone: boolean = false;
+    // The process this plugin paused, so exactly that one is resumed
+    private pausedPid: number | null = null;
+    // Pause and resume run one at a time, in the order they were asked for
+    private pauseQueue: Promise<void> = Promise.resolve();
 
     // Live subtitles: translate the screen every few seconds while the overlay is closed
     public liveState = new LiveState();
@@ -100,9 +104,9 @@ export class GameTranslatorLogic {
             // Live labels may be stale after the overlay; start fresh from the next frame
             if (!visible && this.liveEnabled) this.resetLive();
 
-            if (!this.enabled) return;
-
-            if (this.pauseGameOnOverlay && !visible) {
+            // While a capture runs the overlay is not open yet; takeScreenshotAndTranslate
+            // resumes the game itself if the overlay never opens
+            if (!visible && !this.isProcessing) {
                 this.resumeCurrentGame();
             }
         });
@@ -223,6 +227,8 @@ export class GameTranslatorLogic {
         // If overlay is currently visible and we're enabling this setting, pause the game
         if (enabled && this.imageState.isVisible()) {
             this.pauseCurrentGame();
+        } else if (!enabled) {
+            this.resumeCurrentGame();
         }
     }
 
@@ -232,7 +238,12 @@ export class GameTranslatorLogic {
     }
 
     // Method to pause the current game
-    async pauseCurrentGame(): Promise<void> {
+    pauseCurrentGame(): Promise<void> {
+        return this.pauseQueue = this.pauseQueue.then(() => this.doPause());
+    }
+
+    private async doPause(): Promise<void> {
+        if (this.pausedPid !== null) return;
         try {
             // Get the current running app ID
             const mainApp = Router.MainRunningApp;
@@ -248,6 +259,8 @@ export class GameTranslatorLogic {
                 logger.info('Translator', `Pausing game with appid ${mainApp.appid}, pid ${pid}`);
 
                 // Call the pause function in the backend
+                // Kept even if pausing reports a failure: part of the game may be stopped
+                this.pausedPid = pid;
                 const pauseResult = await call<[number], boolean>('pause', pid);
                 if (pauseResult) {
                     logger.info('Translator', 'Game paused successfully');
@@ -262,31 +275,22 @@ export class GameTranslatorLogic {
         }
     }
 
-    // Method to resume the current game
-    async resumeCurrentGame(): Promise<void> {
+    // Method to resume the game this plugin paused; does nothing when it paused none
+    resumeCurrentGame(): Promise<void> {
+        return this.pauseQueue = this.pauseQueue.then(() => this.doResume());
+    }
+
+    private async doResume(): Promise<void> {
+        const pid = this.pausedPid;
+        if (pid === null) return;
+        this.pausedPid = null;
         try {
-            // Get the current running app ID
-            const mainApp = Router.MainRunningApp;
-            if (!mainApp || !mainApp.appid) {
-                logger.debug('Translator', 'No game running to resume');
-                return;
-            }
-
-            // Use the pid_from_appid function to get the process ID
-            const pid = await call<[number], number>('pid_from_appid', Number(mainApp.appid));
-
-            if (pid) {
-                logger.info('Translator', `Resuming game with appid ${mainApp.appid}, pid ${pid}`);
-
-                // Call the resume function in the backend
-                const resumeResult = await call<[number], boolean>('resume', pid);
-                if (resumeResult) {
-                    logger.info('Translator', 'Game resumed successfully');
-                } else {
-                    logger.error('Translator', 'Failed to resume game');
-                }
+            logger.info('Translator', `Resuming game, pid ${pid}`);
+            const resumeResult = await call<[number], boolean>('resume', pid);
+            if (resumeResult) {
+                logger.info('Translator', 'Game resumed successfully');
             } else {
-                logger.error('Translator', 'Failed to get PID for game');
+                logger.error('Translator', 'Failed to resume game');
             }
         } catch (error) {
             logger.error('Translator', 'Error resuming game', error);
@@ -328,14 +332,16 @@ export class GameTranslatorLogic {
 
     private scheduleLive(delay: number): void {
         if (!this.liveEnabled) return;
+        // One loop only: turned off and on during a tick, that tick reschedules too
+        if (this.liveTimer) clearTimeout(this.liveTimer);
         this.liveTimer = setTimeout(() => {
             const started = Date.now();
-            this.liveBusy = this.liveTick();
-            this.liveBusy.then(
+            const tick = this.liveBusy = this.liveTick();
+            tick.then(
                 () => this.scheduleLive(Math.max(250, GameTranslatorLogic.LIVE_INTERVAL_MS - (Date.now() - started))),
                 // Network or provider trouble: back off instead of hammering
                 () => this.scheduleLive(10000),
-            ).finally(() => { this.liveBusy = null; });
+            ).finally(() => { if (this.liveBusy === tick) this.liveBusy = null; });
         }, delay);
     }
 
@@ -378,6 +384,7 @@ export class GameTranslatorLogic {
     // Clean up resources when plugin is unmounted
     cleanup(): void {
         this.setLiveSubtitles(false);
+        this.resumeCurrentGame();
         if (this.shortcutInput) {
             this.shortcutInput.unregister();
         }
@@ -404,6 +411,8 @@ export class GameTranslatorLogic {
             this.imageState.hideImage();
             this.shortcutInput.setOverlayVisible(false);
         }
+        // Also when dismissed before the overlay opened
+        this.resumeCurrentGame();
     }
 
     // Sends a single region's original (untranslated) text to the phone via ntfy.
@@ -448,6 +457,12 @@ export class GameTranslatorLogic {
 
         const runId = ++this.currentRunId;
         const isCancelled = (): boolean => runId !== this.currentRunId;
+        // Closes the overlay after a message, unless it now belongs to a later run
+        const hideAfter = (ms: number): void => {
+            setTimeout(() => {
+                if (!isCancelled()) this.imageState.hideImage();
+            }, ms);
+        };
 
         try {
             this.isProcessing = true;
@@ -519,9 +534,7 @@ export class GameTranslatorLogic {
                 this.imageState.updateProcessingStep("No text found");
 
                 // Hide overlay after a short delay
-                setTimeout(() => {
-                    this.imageState.hideImage();
-                }, 2000); // 2 seconds delay
+                hideAfter(2000); // 2 seconds delay
             }
         } catch (error) {
             if (isCancelled()) {
@@ -536,26 +549,18 @@ export class GameTranslatorLogic {
                 const msg = error.message || "No internet connection";
                 this.imageState.updateProcessingStep(msg, true);
                 // Hide overlay after showing the error message
-                setTimeout(() => {
-                    this.imageState.hideImage();
-                }, 2500); // 2.5 seconds delay for network error
+                hideAfter(2500); // 2.5 seconds delay for network error
             } else if (error instanceof ApiKeyError) {
                 this.imageState.updateProcessingStep(error.message || "Invalid API key", true);
                 // Hide overlay after showing the error message
-                setTimeout(() => {
-                    this.imageState.hideImage();
-                }, 2500); // 2.5 seconds delay for API key error
+                hideAfter(2500); // 2.5 seconds delay for API key error
             } else if (error instanceof ModelNotAvailableError) {
                 this.imageState.updateProcessingStep(error.message, true);
-                setTimeout(() => {
-                    this.imageState.hideImage();
-                }, 3000);
+                hideAfter(3000);
             } else if (error instanceof RateLimitError) {
                 this.imageState.updateProcessingStep(error.message, true);
                 // Hide overlay after showing the error message
-                setTimeout(() => {
-                    this.imageState.hideImage();
-                }, 3000); // 3 seconds delay for rate limit error
+                hideAfter(3000); // 3 seconds delay for rate limit error
             } else {
                 this.imageState.hideImage();
             }
@@ -563,6 +568,8 @@ export class GameTranslatorLogic {
         finally {
             if (!isCancelled()) {
                 this.isProcessing = false;
+                // Capture failed or the overlay closed on an error: nothing else resumes the game
+                if (!this.imageState.isVisible()) this.resumeCurrentGame();
             }
         }
     }
