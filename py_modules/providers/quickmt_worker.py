@@ -19,6 +19,8 @@ _SENTENCE_END = re.compile(r"(?<=[。！？!?])")
 _LOG_LINE = re.compile(r"[^「『」』。]{0,12}[「『]")
 _LIST_ENTRY = re.compile(r"[・•●▶►◆■□]|\d{1,2}[.．)）](?!\d)")
 _JAPANESE = re.compile(r"[\u3041-\u30fa\u3400-\u9fff\uff66-\uff9d]")
+# Alone, the model makes "Yes Yes" of はい
+_YES_NO = {"はい": "Yes", "いいえ": "No"}
 _PUNCTUATION = re.compile(r"[。、！？!?…,]")
 # 伝説の / 勇者 and 敵を / 倒せ go on, たたかう / まほう / どうぐ do not
 _GOES_ON = tuple("をにはがのとでへもなたて")
@@ -94,6 +96,10 @@ class QuickMT:
                 # Given "100" the model writes "100 100", given OPTIONS "The Opts"
                 if not any(_JAPANESE.search(s) for s in sentences):
                     entry.append(" ".join(sentences))
+                    continue
+                words = sentences[0].split() if len(sentences) == 1 else []
+                if words and all(w in _YES_NO for w in words):
+                    entry.append("   ".join(_YES_NO[w] for w in words))
                     continue
                 for sentence in sentences:
                     pieces.append(self.src.encode(sentence, out_type=str))

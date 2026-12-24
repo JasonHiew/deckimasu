@@ -67,6 +67,19 @@ _RETRY_WHOLE_CHAR_LIMIT = 60
 # bullet or the ―― before narration is put back after the translation
 _LEAD_RE = re.compile(r"\d{1,2}(?:[.)]\s+|\.(?=[^\W\d_]))|([・•●―─])\1*\s*")
 
+_ANSWER_BREAK_RE = re.compile(r"(\s*[/|・]\s*|\s+)")
+_YES_NO = {
+    "en": ("Yes", "No"), "ja": ("はい", "いいえ"), "zh-CN": ("是", "否"), "zh-TW": ("是", "否"),
+    "ko": ("예", "아니오"), "de": ("Ja", "Nein"), "fr": ("Oui", "Non"), "es": ("Sí", "No"),
+    "it": ("Sì", "No"), "pt": ("Sim", "Não"), "ru": ("Да", "Нет"), "ar": ("نعم", "لا"),
+    "nl": ("Ja", "Nee"), "no": ("Ja", "Nei"), "pl": ("Tak", "Nie"), "tr": ("Evet", "Hayır"),
+    "uk": ("Так", "Ні"), "el": ("Ναι", "Όχι"), "fi": ("Kyllä", "Ei"), "th": ("ใช่", "ไม่"),
+    "vi": ("Có", "Không"), "ro": ("Da", "Nu"), "bg": ("Да", "Не"), "hi": ("हाँ", "नहीं"),
+    "id": ("Ya", "Tidak"), "hr": ("Da", "Ne"), "cs": ("Ano", "Ne"), "hu": ("Igen", "Nem"),
+    "sv": ("Ja", "Nej"), "da": ("Ja", "Nej"),
+}
+_YES_NO_ALIASES = {"네": "예", "아니요": "아니오"}
+
 _SENTENCE_ENDERS = set(".!?。！？।…")
 _TRAILING_ENDERS = ".!?。！？।…"
 
@@ -280,6 +293,24 @@ def _route_line(text: str, src_code: str, tgt_code: str):
                        "on": {c: ("translate", c) for c in langs},
                        "default": ("translate", src_code)}
     return "translate", src_code
+
+
+def _translate_yes_no(line: str, source_lang: str, target_lang: str) -> Optional[str]:
+    """はい, or はい　いいえ. Alone, NLLB makes "Yes, I did" of it, which is rejected."""
+    words = _ANSWER_BREAK_RE.split(line.strip())
+    answers = [_lower(w, source_lang) for w in _YES_NO.get(source_lang, ())]
+    out = []
+    for i, word in enumerate(words):
+        if i % 2:
+            out.append(word)
+            continue
+        key = _lower(word, source_lang)
+        key = _YES_NO_ALIASES.get(key, key)
+        if key not in answers or target_lang not in _YES_NO:
+            return None
+        answer = _YES_NO[target_lang][answers.index(key)]
+        out.append(_upper(answer, target_lang) if word.isupper() and len(word) > 1 else answer)
+    return "".join(out)
 
 
 def _split_lead(line: str):
@@ -578,6 +609,11 @@ class CT2TranslateProvider(TranslationProvider):
             start = len(lines_meta)
             for li, line in enumerate(_split_lines(normalized)):
                 sep = "" if li == 0 else "\n"
+                answer = _translate_yes_no(line, source_lang, target_lang)
+                if answer is not None:
+                    lines_meta.append({"orig": line, "sep": sep, "kind": "translate",
+                                       "whole": answer, "tag": src_nllb, "frags": []})
+                    continue
                 if _should_skip_translation(line):
                     lines_meta.append({"orig": line, "sep": sep,
                                        "kind": "skip", "frags": []})
