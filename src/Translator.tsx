@@ -353,6 +353,8 @@ export class GameTranslatorLogic {
         if (!shot?.path || this.isProcessing || this.imageState.isVisible()) return;
 
         let regions = await this.textRecognizer.recognizeTextFile(shot.path);
+        // Someone pressed the translate button: that run is waiting for this one
+        if (this.isProcessing || this.imageState.isVisible()) return;
         // Reading Japanese (or Chinese/Korean): boxes without those scripts are
         // game UI in English or stray marks, not worth a translation request
         if (/^(ja|zh|ko)/i.test(this.textTranslator.getInputLanguage())) {
@@ -360,6 +362,10 @@ export class GameTranslatorLogic {
         }
         // Only boxes whose text is new get translated; matching labels stay put
         const fresh = this.liveTracker.update(regions);
+        // The capture and the recognizer are free again; a slow translation service
+        // must not hold up the translate button
+        this.liveBusy = null;
+        const runId = this.currentRunId;
         let translated = fresh.length ? await this.textTranslator.translateText(fresh) : [];
         // Failed boxes are left out so a later pass retries them; when the
         // service is refusing requests, pause the loop for a minute
@@ -370,6 +376,8 @@ export class GameTranslatorLogic {
         if (this.hideIdenticalTranslations) {
             translated = translated.filter(r => r.translatedText.trim().toLowerCase() !== r.text.trim().toLowerCase());
         }
+        // The overlay was open in the meantime: these labels are from before it
+        if (runId !== this.currentRunId) return;
         if (this.isProcessing || this.imageState.isVisible() || !this.liveEnabled) return;
         this.liveTracker.apply(translated);
         this.liveState.set(this.liveTracker.regions, shot.width, shot.height);
