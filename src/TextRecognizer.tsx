@@ -114,6 +114,41 @@ function computeMedianHeight(regions: TextRegion[]): number {
     return heights[Math.floor(heights.length / 2)];
 }
 
+// A column of vertical Japanese or Chinese text
+function isVerticalColumn(region: TextRegion): boolean {
+    const { left, top, right, bottom } = region.rect;
+    return Array.from(region.text).length >= 2
+        && bottom - top > 1.5 * (right - left)
+        && /[\u3040-\u30ff\u3400-\u9fff]/.test(region.text);
+}
+
+const KANJI = /[\u3400-\u9fff\uf900-\ufaff]|[\ud840-\ud88d][\udc00-\udfff]/;
+
+// Whether a box is the reading (furigana) a game prints over the kanji of another:
+// kana only, much smaller, and right on top of a kanji (or right of it, in a column)
+function isReadingOf(reading: TextRegion, base: TextRegion): boolean {
+    if (!/^[\u3041-\u3096\u30a1-\u30fa][\u3041-\u3096\u30a1-\u30fc]*$/.test(reading.text) || !KANJI.test(base.text)) return false;
+    const vertical = isVerticalColumn(base);
+    // Along the line, and across it with the reading's side first
+    const span = ({ left, top, right, bottom }: TextRegion["rect"]) => vertical
+        ? { from: top, to: bottom, near: -right, far: -left }
+        : { from: left, to: right, near: top, far: bottom };
+    const r = span(reading.rect);
+    const b = span(base.rect);
+    const chars = Array.from(base.text);
+    const em = (b.to - b.from) / chars.length;
+    const thickness = b.far - b.near;
+    // The margin around a box makes a reading of one or two kana look wide
+    if ((r.to - r.from) / reading.text.length > em || r.far - r.near > 0.65 * thickness) return false;
+    if (r.far < b.near - 0.2 * thickness || r.far > b.near + 0.45 * thickness) return false;
+    // A long reading can stick out over the ends, but not with its middle
+    const middle = (r.from + r.to) / 2;
+    if (middle < b.from || middle > b.to) return false;
+    const first = Math.max(0, Math.floor((r.from - b.from) / em) - 1);
+    const last = Math.ceil((r.to - b.from) / em) + 1;
+    return KANJI.test(chars.slice(first, last).join(""));
+}
+
 export class TextRecognizer {
     private confidenceThreshold: number = 0.6;
     private groupingPower: number = 0.25;
@@ -159,6 +194,20 @@ export class TextRecognizer {
                 // If the top of b is way past the bottom of a, everything
                 // further is even lower -- stop checking
                 if (rb.rect.top - ra.rect.bottom > medianH) break;
+
+                // Columns of vertical text start at the same height, and the last
+                // one is often short: compare tops and widths instead
+                if (isVerticalColumn(ra) && isVerticalColumn(rb)) {
+                    const wA = ra.rect.right - ra.rect.left;
+                    const wB = rb.rect.right - rb.rect.left;
+                    const colGap = Math.max(ra.rect.left, rb.rect.left) - Math.min(ra.rect.right, rb.rect.right);
+                    const colWidth = Math.min(wA, wB);
+                    if (Math.max(wA, wB) <= 1.5 * colWidth && colGap <= colWidth
+                        && Math.abs(ra.rect.top - rb.rect.top) <= colWidth) {
+                        uf.union(indexed[a].i, indexed[b].i);
+                    }
+                    continue;
+                }
 
                 const yCenterA = (ra.rect.top + ra.rect.bottom) / 2;
                 const yCenterB = (rb.rect.top + rb.rect.bottom) / 2;
@@ -365,10 +414,14 @@ export class TextRecognizer {
                 continue;
             }
 
+            // Columns side by side read from right to left, one line each
+            const columns = direction === "horizontal" && indices.every(i => isVerticalColumn(regions[i]));
+
             // Sort: left-to-right for horizontal, top-to-bottom for vertical
             const sorted = indices
                 .map(i => regions[i])
                 .sort((a, b) => {
+                    if (columns) return b.rect.left - a.rect.left;
                     if (direction === "horizontal") return a.rect.left - b.rect.left;
                     const yCenterA = (a.rect.top + a.rect.bottom) / 2;
                     const yCenterB = (b.rect.top + b.rect.bottom) / 2;
@@ -392,13 +445,13 @@ export class TextRecognizer {
 
             for (let i = 1; i < sorted.length; i++) {
                 const region = sorted[i];
-                const separator = direction === "horizontal"
-                    ? this.getHorizontalSpacing(sorted[i - 1], region, medianH)
-                    : "\n";
+                // The translation may be in a language that does use spaces
+                const separator = (before: string, after: string) =>
+                    direction === "horizontal" && !columns ? this.getHorizontalSpacing(before, after) : "\n";
 
-                combinedText += separator + region.text;
+                combinedText += separator(sorted[i - 1].text, region.text) + region.text;
                 if (combinedTranslatedText !== null && region.translatedText) {
-                    combinedTranslatedText += separator + region.translatedText;
+                    combinedTranslatedText += separator(combinedTranslatedText, region.translatedText) + region.translatedText;
                 }
 
                 combinedRect = {
@@ -446,18 +499,19 @@ export class TextRecognizer {
     }
 
     // Spacing for horizontal (same-line) merging
-    private getHorizontalSpacing(a: TextRegion, b: TextRegion, medianH: number): string {
+    private getHorizontalSpacing(a: string, b: string): string {
         // No space before closing punctuation
-        if (/^[.,!?:;)\]"'\u3002\u3001\uFF09\u300D\u300F\u3011\u3009\u300B)]/.test(b.text)) {
+        if (/^[.,!?:;)\]"'\u3002\u3001\uFF09\u300D\u300F\u3011\u3009\u300B)]/.test(b)) {
             return "";
         }
         // No space after opening punctuation
-        if (/[(\["'\uFF08\u300C\u300E\u3010\u3008\u300A(]\s*$/.test(a.text)) {
+        if (/[(\["'\uFF08\u300C\u300E\u3010\u3008\u300A(]\s*$/.test(a)) {
             return "";
         }
 
-        const cjkPattern = /[\u3000-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/;
-        if (cjkPattern.test(a.text.slice(-1)) || cjkPattern.test(b.text.charAt(0))) {
+        // Not Hangul: Korean puts spaces between words
+        const cjkPattern = /[\u3000-\u30FF\u31F0-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
+        if (cjkPattern.test(a.slice(-1)) || cjkPattern.test(b.charAt(0))) {
             return "";
         }
 
@@ -510,7 +564,12 @@ export class TextRecognizer {
             const target = result[into];
             const source = result[from];
             const sourceAbove = (source.rect.top + source.rect.bottom) / 2 < (target.rect.top + target.rect.bottom) / 2;
-            target.text = sourceAbove ? `${source.text}\n${target.text}` : `${target.text}\n${source.text}`;
+            const join = (into: string, from: string) => sourceAbove ? `${from}\n${into}` : `${into}\n${from}`;
+            target.text = join(target.text, source.text);
+            // Gemini translates while it reads; keep that text too
+            if (target.translatedText && source.translatedText) {
+                target.translatedText = join(target.translatedText, source.translatedText);
+            }
             removed.add(from);
         };
 
@@ -595,6 +654,10 @@ export class TextRecognizer {
     applyAutoGlue(regions: TextRegion[]): TextRegion[] {
         if (!regions || regions.length <= 1) return regions;
 
+        // Readings printed over kanji are not text of their own: they would end up in the
+        // middle of the sentence that is translated, or as labels over it
+        regions = regions.filter(r => !regions.some(base => base !== r && isReadingOf(r, base)));
+
         logger.debug('TextRecognizer', `Auto-glue: Processing ${regions.length} regions`);
 
         const medianH = computeMedianHeight(regions);
@@ -674,7 +737,9 @@ export class TextRecognizer {
 
             // Very short non-words (Latin only -- CJK carries more meaning per character)
             const hasNonLatinLetter = /[^\x00-\x7F]/.test(text) && /\p{L}/u.test(text);
-            if (text.length <= 3 && !hasNonLatinLetter && !/^(OK|GO|NO|YES|ON|OFF|NEW|ADD|ALL|BUY|THE|AND|FOR|TO|IN|IS|IT|BE|BY)$/i.test(text)) {
+            // "Yes" and "no" in the other languages: the answers of a dialog
+            const isYesOrNo = /^(OUI|NON|JA|NEE|NEI|NEJ|SI|SIM|TAK|NIE|DA|NU|NE|ANO|NEM|EI|YA)[.!?]?$/i.test(text);
+            if (text.length <= 3 && !hasNonLatinLetter && !isYesOrNo && !/^(OK|GO|NO|YES|ON|OFF|NEW|ADD|ALL|BUY|THE|AND|FOR|TO|IN|IS|IT|BE|BY)$/i.test(text)) {
                 return false;
             }
 
