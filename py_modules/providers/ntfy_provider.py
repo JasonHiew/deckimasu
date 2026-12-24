@@ -16,7 +16,9 @@ class NtfyProvider:
     """Publishes a plain-text notification to an ntfy topic."""
 
     def __init__(self, server_url: str = "", topic: str = "", token: str = ""):
-        self._server_url = (server_url or "").rstrip("/")
+        self._server_url = (server_url or "").strip().rstrip("/")
+        if self._server_url and "://" not in self._server_url:
+            self._server_url = f"https://{self._server_url}"
         self._topic = topic or ""
         self._token = token or ""
 
@@ -37,7 +39,8 @@ class NtfyProvider:
         if self._token:
             headers["Authorization"] = f"Bearer {self._token}"
         if click_url:
-            headers["Click"] = click_url
+            # Headers cannot hold a link with, say, Japanese in it
+            headers["Click"] = requests.utils.requote_uri(click_url)
 
         try:
             response = requests.post(
@@ -52,6 +55,9 @@ class NtfyProvider:
         except requests.exceptions.Timeout as e:
             raise NetworkError("ntfy request timed out") from e
 
+        if response.request.method != "POST":
+            # A redirect turned it into a GET: that answers 200 and sends nothing
+            raise NetworkError("ntfy server redirected the message. Check that the server URL starts with https://")
         if response.status_code == 401 or response.status_code == 403:
             raise ApiKeyError("ntfy rejected the request (invalid or missing token)")
         elif response.status_code == 429:
