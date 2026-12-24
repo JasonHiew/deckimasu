@@ -98,6 +98,22 @@ def _is_dash_hallucination(src, out):
     return out.lstrip().startswith(_DASH_PREFIXES) and not src.lstrip().startswith(_DASH_LIKE_PREFIXES)
 
 
+_REPLY_RE = re.compile(r"(?<=[.!?…。！？])\s+[" + "".join(_DASH_PREFIXES) + r"]")
+# Not after Mr. / Mrs. / J.
+_NEXT_SENTENCE_RE = re.compile(
+    r"(?<=[.!?…。！？])(?<!\b[^\W\d_]\.)(?<!\b[^\W\d_]{2}\.)(?<!\bMrs\.)\s+(?=[^\W\d_]|[¿¡])")
+
+
+def _drop_invented_reply(src, out, is_short):
+    """The model has read many film subtitles: "How are you?" becomes
+    "- Come stai? - Bene.", with a dash and a made-up reply."""
+    if not any(dash in src for dash in _DASH_LIKE_PREFIXES):
+        out = _REPLY_RE.split(out)[0]
+    if is_short and len(re.findall(r"[.!?…。！？]+", src)) <= 1:
+        out = _NEXT_SENTENCE_RE.split(out)[0]
+    return out
+
+
 def _is_source_copy_with_tail(src, out):
     if sum(1 for c in src if c.isalpha()) < 5:
         return False
@@ -271,18 +287,23 @@ def main():
                 # Hallucination guard
                 fallback = False
                 if _is_dash_hallucination(src_text, text):
-                    if input_token_count > 8:
-                        text = text.lstrip().lstrip("".join(_DASH_PREFIXES)).lstrip()
-                        if not text:
-                            fallback = True
-                    else:
-                        fallback = True
+                    text = text.lstrip().lstrip("".join(_DASH_PREFIXES)).lstrip()
+                full = text
+                text = _drop_invented_reply(src_text, text, input_token_count <= 8)
+                if not text:
+                    fallback = True
+                elif text != full:
+                    tokens = tokenizer.encode(text, out_type=str)
                 if not fallback and _is_source_copy_with_tail(src_text, text):
                     fallback = True
                 elif input_token_count <= 4:
                     # The score is an average: a right answer of one word (Wald,
                     # "Forest") scores as low as a wrong one of many
-                    lowest = -1.8 if len(tokens) <= 2 else -1.0
+                    lowest = -1.0
+                    if len(tokens) <= 2:
+                        lowest = -1.8
+                    elif text != full:
+                        lowest = -1.3  # the reply counted in the average
                     if per_token < lowest or len(tokens) > input_token_count * 2 + 2:
                         fallback = True
                 else:

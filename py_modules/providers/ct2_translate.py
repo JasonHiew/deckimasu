@@ -59,6 +59,8 @@ _ABBREVIATION_RE = re.compile(
 _CJK_SENTENCE_END_RE = re.compile(
     r"(?:[。！？]|(?<=[\u3040-\u30ff\u3400-\u9fff])[!?])[。！？!?]*(?![。！？!?」』）)”\"'…\s])")
 
+_PAUSE_RE = re.compile(r"[.!?,;:…。！？、，،]\s*\w")
+
 _CJK_CHAR_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
 
 # The model was mostly trained with "?": "؟" gave "Who are you? !", and the
@@ -336,7 +338,7 @@ def _split_lead(line: str):
 
 
 # John: Hey, over here! / 村長:よく来たな
-_SPEAKER_RE = re.compile(r"([^\s:][^:]{0,19}:)(?:\s+|(?=[\u3040-\u30ff\u3400-\u9fff]))")
+_SPEAKER_RE = re.compile(r"([^\s:][^:]{0,19}:)(?:\s+|(?=[\u3040-\u30ff\u3400-\u9fff]{4}))")
 
 
 def _build_frags(body: str, was_caps: bool, lang: str) -> List[dict]:
@@ -579,7 +581,8 @@ class CT2TranslateProvider(TranslationProvider):
         for lm, out, rejected in zip(
             retry, result.get("translations") or [], result.get("fallbacks") or []
         ):
-            if not rejected and out.strip():
+            # "Stop! Who are you?" must not lose its first sentence
+            if not rejected and _PAUSE_RE.search(out):
                 lm["whole"] = _upper(out, target_lang) if lm["caps"] else out
 
     def _restore_speakers(self, fragments, tags, translations, fallback_flags, tgt_nllb):
@@ -589,7 +592,7 @@ class CT2TranslateProvider(TranslationProvider):
         for i, fragment in enumerate(fragments):
             speaker = _SPEAKER_RE.match(fragment)
             if (speaker and any(c.isalpha() for c in speaker[1])
-                    and not fallback_flags[i] and ":" not in translations[i]):
+                    and not fallback_flags[i] and not re.search("[:：]", translations[i])):
                 redo.append((i, speaker[1], fragment[speaker.end():]))
         if not redo:
             return
@@ -609,7 +612,7 @@ class CT2TranslateProvider(TranslationProvider):
             new_name, rest = outs[2 * n].strip(), outs[2 * n + 1].strip()
             if rejected[2 * n + 1] or not rest:
                 continue
-            if rejected[2 * n] or not new_name.endswith(":"):
+            if rejected[2 * n] or not new_name.endswith((":", "：")):
                 new_name = name
             translations[i] = f"{new_name} {rest}"
 
