@@ -212,7 +212,7 @@ export const LiveLabels: VFC<{ live: LiveState; imageState: ImageState }> = ({ l
                         display: 'flex',
                         justifyContent: 'center',
                     }}>
-                        <div style={{
+                        <div dir="auto" style={{
                             padding: '2px 6px',
                             borderRadius: '4px',
                             background: 'rgba(0, 0, 0, 0.78)',
