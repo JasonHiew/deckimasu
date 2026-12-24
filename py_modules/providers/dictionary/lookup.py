@@ -20,8 +20,32 @@ _SKIP_CHARS = set(" \t\r\n　")
 
 _NO_FREQUENCY = float("inf")
 
+# What follows 来 decides how it is read; the dictionary form only gives く (来る).
+# Longest prefix wins, and anything not listed is き (来た, 来て, 来ます, 来なさい)
+_KURU_READINGS = {
+    "る": "く", "れば": "く", "べ": "く",
+    "れ": "こ", "ない": "こ", "なか": "こ", "なく": "こ", "なけ": "こ", "なき": "こ",
+    "い": "こ", "よ": "こ", "ら": "こ", "さ": "こ", "ず": "こ", "ぬ": "こ", "ん": "こ", "まい": "こ",
+}
+
 # Particles a set phrase can end in (今日は, 今晩は); see LookupEngine.annotate
 _PARTICLES = set("はがをにでともへの")
+
+
+def _kuru_reading(following):
+    return _KURU_READINGS.get(following[:2]) or _KURU_READINGS.get(following[:1]) or "き"
+
+
+def _is_katakana(text):
+    return bool(text) and all("\u30a0" <= ch <= "\u30ff" for ch in text)
+
+
+def _name_kana(entry):
+    """Kana readings an entry gives as its definition (JMnedict names), or an empty set."""
+    if entry["reading"] != entry["term"]:
+        return set()
+    return {g for d in entry["definitions"] for g in d["glossary"]
+            if isinstance(g, str) and g and all(japanese.is_code_point_kana(ord(ch)) for ch in g)}
 
 
 class _Deinflection:
@@ -123,6 +147,13 @@ class LookupEngine:
                     emit(c)
                     i += 1
                     continue
+                if self._name_reading(res["entries"], surface) is not None:
+                    # The name dictionary has an entry for almost any run of kanji.
+                    # Do not let one cut a word in half (明日来 in 明日来ます)
+                    split = self._word_before_split(line, i, end)
+                    if split:
+                        res, end = split
+                        surface = line[i:end]
                 for seg_text, ruby in self._align_furigana(res["entries"], surface):
                     emit(seg_text, ruby)
                 i = end
@@ -142,22 +173,67 @@ class LookupEngine:
         longest = max(e["matchLength"] for e in entries)
         return min(cls._written_rank(e) for e in entries if e["matchLength"] == longest)
 
+    def _word_before_split(self, line, start, end):
+        """(lookup result, end) of a shorter word at start after which another word
+        runs past end, or None when nothing is cut in half there."""
+        for mid in range(end - 1, start, -1):
+            first = self.lookup(line[:mid], start, max_results=4)
+            if first["matchEnd"] != mid or self._name_reading(first["entries"], line[start:mid]) is not None:
+                continue
+            if self.lookup(line, mid, max_results=4)["matchEnd"] > end:
+                return first, mid
+        return None
+
     @staticmethod
-    def _align_furigana(entries, surface):
+    def _best_entry(entries, surface):
+        """The entry whose reading goes over the matched text."""
+        longest = max(e["matchLength"] for e in entries)
+        full = [e for e in entries if e["matchLength"] == longest]
+        # Among entries written like the text, the most common written form; ties
+        # keep the lookup's own order
+        same = [e for e in full if e["term"][:1] == surface[:1]] or full
+        # Entries without a reading are links to another spelling, or names
+        name_dicts = {d["dictionary"] for e in same if _name_kana(e) for d in e["definitions"]}
+        with_reading = [e for e in same if e["reading"] != e["term"]
+                        # 田中 as ティエンジョン is a place in China, not たなか
+                        and not (_is_katakana(e["reading"])
+                                 and all(d["dictionary"] in name_dicts for d in e["definitions"]))]
+        return min(with_reading or [e for e in same if e["reading"] == e["term"]] or same,
+                   key=LookupEngine._written_rank)
+
+    @classmethod
+    def _name_reading(cls, entries, surface):
+        """The reading when only the name dictionary knows the matched text: JMnedict
+        lists it as the definition. '' when it gives several, because their order
+        says nothing (鈴木 starts with すすき). None when it is not such a name."""
+        entry = cls._best_entry(entries, surface)
+        if entry["reading"] != entry["term"]:
+            return None
+        kana = _name_kana(entry)
+        if not kana:
+            return None
+        return kana.pop() if len(kana) == 1 and entry["term"] == surface else ""
+
+    @classmethod
+    def _align_furigana(cls, entries, surface):
         """Lays the best entry's furigana over the matched text. Inflected endings
         that differ from the dictionary form are left without ruby."""
         has_kanji = any(japanese.is_code_point_kanji(ord(ch)) for ch in surface)
         if not has_kanji:
             return [[surface, ""]]
-        # Among entries written like the text, the most common written form; ties
-        # keep the lookup's own order
-        longest = max(e["matchLength"] for e in entries)
-        full = [e for e in entries if e["matchLength"] == longest]
-        same = [e for e in full if e["term"][:1] == surface[:1]] or full
-        entry = min(same, key=LookupEngine._written_rank)
+        entry = cls._best_entry(entries, surface)
+        furigana = entry["furigana"]
+        name_reading = cls._name_reading(entries, surface)
+        if name_reading:
+            furigana = japanese.distribute_furigana(entry["term"], name_reading)
+        is_kuru = entry["term"].endswith("来る") and entry["reading"].endswith("くる")
         segments, pos = [], 0
-        for seg_text, ruby in entry["furigana"]:
+        for seg_text, ruby in furigana:
             if surface.startswith(seg_text, pos):
+                if is_kuru and seg_text == "来":
+                    ruby = _kuru_reading(surface[pos + 1:])
+                elif ruby == japanese.convert_katakana_to_hiragana(seg_text):
+                    ruby = ""  # の over ノ says nothing
                 segments.append([seg_text, ruby])
                 pos += len(seg_text)
             else:
