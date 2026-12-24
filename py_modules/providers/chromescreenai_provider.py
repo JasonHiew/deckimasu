@@ -1,6 +1,7 @@
 # Local OCR via Chrome Screen AI. The .so and TFLite models are
 # fetched on demand from Google's CIPD server, not bundled in the plugin.
 
+import asyncio
 import json
 import logging
 import os
@@ -10,7 +11,7 @@ import threading
 import time
 from typing import List, Optional
 
-from .base import OCRProvider, ProviderType, TextRegion
+from .base import OCRProvider, ProviderType, TextRegion, read_worker_line
 from . import python_runtime
 from .idle import IdleTimer
 
@@ -67,6 +68,8 @@ class ChromeScreenAIProvider(OCRProvider):
         self._persistent_mode = False
         self._worker_proc: Optional[subprocess.Popen] = None
         self._worker_lock = threading.Lock()
+        # One recognition at a time: they share the temp file and the worker
+        self._request_lock = threading.Lock()
         self._idle = IdleTimer(WORKER_IDLE_TIMEOUT, self.stop_worker, "Chrome Screen AI worker")
 
         # Prefer the extracted bin/py_modules copy (Decky Store install),
@@ -263,7 +266,7 @@ class ChromeScreenAIProvider(OCRProvider):
             try:
                 self._worker_proc.stdin.write((json.dumps(init_msg) + "\n").encode())
                 self._worker_proc.stdin.flush()
-                ready_line = self._worker_proc.stdout.readline()
+                ready_line = read_worker_line(self._worker_proc.stdout, OCR_TIMEOUT_SECONDS)
                 if not ready_line:
                     logger.error("Chrome Screen AI worker died before ready response")
                     self._kill_worker_unlocked()
@@ -327,6 +330,15 @@ class ChromeScreenAIProvider(OCRProvider):
         logger.debug("Chrome Screen AI worker stopped")
 
     async def recognize(self, image_data: bytes, language: str = "auto") -> List[TextRegion]:
+        # Takes from a fraction of a second to many seconds. On the event loop it
+        # would hold up every other call, button polling included.
+        return await asyncio.to_thread(self._recognize_sync, image_data, language)
+
+    def _recognize_sync(self, image_data: bytes, language: str) -> List[TextRegion]:
+        with self._request_lock:
+            return self._recognize_locked(image_data, language)
+
+    def _recognize_locked(self, image_data: bytes, language: str) -> List[TextRegion]:
         if not self._check_availability():
             logger.error(f"Chrome Screen AI not available: {self._init_error}")
             return []
@@ -368,7 +380,7 @@ class ChromeScreenAIProvider(OCRProvider):
                 try:
                     self._worker_proc.stdin.write((json.dumps(request) + "\n").encode())
                     self._worker_proc.stdin.flush()
-                    response_line = self._worker_proc.stdout.readline()
+                    response_line = read_worker_line(self._worker_proc.stdout, OCR_TIMEOUT_SECONDS)
                 except Exception as e:
                     logger.error(f"Chrome Screen AI worker I/O error: {e}")
                     self._kill_worker_unlocked()
@@ -383,6 +395,7 @@ class ChromeScreenAIProvider(OCRProvider):
                     response = json.loads(response_line.decode().strip())
                 except json.JSONDecodeError as e:
                     logger.error(f"Chrome Screen AI worker: bad JSON: {e}")
+                    self._kill_worker_unlocked()
                     return None
 
             elapsed = time.time() - start

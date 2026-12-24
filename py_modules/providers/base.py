@@ -1,6 +1,7 @@
 # providers/base.py
 # Abstract base classes for OCR and Translation providers
 
+import select
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import List, Dict, Tuple, Optional
@@ -38,6 +39,14 @@ def classify_google_error(status_code: int, body: str) -> str:
     if status_code == 429:
         return "Rate limited"
     return f"API error ({status_code})"
+
+
+def read_worker_line(stream, timeout: float) -> bytes:
+    """One reply line from a worker process; TimeoutError when it hangs."""
+    ready, _, _ = select.select([stream], [], [], timeout)
+    if not ready:
+        raise TimeoutError(f"no reply within {timeout:.0f}s")
+    return stream.readline()
 
 
 class ProviderType(Enum):

@@ -2,6 +2,7 @@
 # Local RapidOCR provider - runs entirely on device without internet
 # Uses ONNX Runtime for fast inference with PaddleOCR models
 
+import asyncio
 import json
 import logging
 import os
@@ -12,7 +13,7 @@ import threading
 import time
 from typing import List, Optional
 
-from .base import OCRProvider, ProviderType, TextRegion
+from .base import OCRProvider, ProviderType, TextRegion, read_worker_line
 from . import python_runtime
 from .idle import IdleTimer
 
@@ -132,6 +133,8 @@ class RapidOCRProvider(OCRProvider):
         self._persistent_mode = False
         self._worker_proc: Optional[subprocess.Popen] = None
         self._worker_lock = threading.Lock()
+        # One recognition at a time: they share the temp file and the worker
+        self._request_lock = threading.Lock()
         self._idle = IdleTimer(WORKER_IDLE_TIMEOUT, self.stop_worker, "RapidOCR worker")
 
         # Path to subprocess script
@@ -429,7 +432,7 @@ class RapidOCRProvider(OCRProvider):
             try:
                 self._worker_proc.stdin.write((json.dumps(init_msg) + "\n").encode())
                 self._worker_proc.stdin.flush()
-                ready_line = self._worker_proc.stdout.readline()
+                ready_line = read_worker_line(self._worker_proc.stdout, OCR_TIMEOUT_SECONDS)
                 if not ready_line:
                     logger.error("RapidOCR worker died before ready response")
                     self._kill_worker_unlocked()
@@ -501,6 +504,15 @@ class RapidOCRProvider(OCRProvider):
         threading.Thread(target=self._warmup_worker, daemon=True).start()
 
     async def recognize(self, image_data: bytes, language: str = "auto") -> List[TextRegion]:
+        # Takes from a fraction of a second to many seconds. On the event loop it
+        # would hold up every other call, button polling included.
+        return await asyncio.to_thread(self._recognize_sync, image_data, language)
+
+    def _recognize_sync(self, image_data: bytes, language: str) -> List[TextRegion]:
+        with self._request_lock:
+            return self._recognize_locked(image_data, language)
+
+    def _recognize_locked(self, image_data: bytes, language: str) -> List[TextRegion]:
         if not self._check_availability():
             logger.error("RapidOCR is not available")
             return []
@@ -542,7 +554,7 @@ class RapidOCRProvider(OCRProvider):
                 try:
                     self._worker_proc.stdin.write((json.dumps(request) + "\n").encode())
                     self._worker_proc.stdin.flush()
-                    response_line = self._worker_proc.stdout.readline()
+                    response_line = read_worker_line(self._worker_proc.stdout, OCR_TIMEOUT_SECONDS)
                 except Exception as e:
                     logger.error(f"RapidOCR worker I/O error: {e}")
                     self._kill_worker_unlocked()
@@ -557,6 +569,7 @@ class RapidOCRProvider(OCRProvider):
                     response = json.loads(response_line.decode().strip())
                 except json.JSONDecodeError as e:
                     logger.error(f"RapidOCR worker: bad JSON response: {e}")
+                    self._kill_worker_unlocked()
                     return None
 
             elapsed = time.time() - start
