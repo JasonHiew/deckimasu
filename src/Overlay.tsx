@@ -632,13 +632,20 @@ export const TranslatedTextOverlay: VFC<{
         }
     }, []);
 
-    // Listen for window resize to update image dimensions
+    // Plugin code runs in the shared JS context: the global window is not the one the
+    // overlay is drawn in (Steam's main UI), and has its own size
+    const rootRef = useRef<HTMLDivElement>(null);
+    const overlayWindow = (): Window => rootRef.current?.ownerDocument?.defaultView ?? window;
+
+    // Listen for window resize (docking, undocking) to update image dimensions
     useEffect(() => {
-        window.addEventListener('resize', updateImageDimensions);
+        const win = overlayWindow();
+        if (visible) updateImageDimensions();
+        win.addEventListener('resize', updateImageDimensions);
         return () => {
-            window.removeEventListener('resize', updateImageDimensions);
+            win.removeEventListener('resize', updateImageDimensions);
         };
-    }, [updateImageDimensions]);
+    }, [updateImageDimensions, visible]);
 
     // Function to calculate the scaling factor based on actual rendered image size
     function getScalingFactor() {
@@ -661,8 +668,8 @@ export const TranslatedTextOverlay: VFC<{
         // Final fallback: use viewport dimensions if image not yet loaded
         if (renderedWidth === 0 || renderedHeight === 0) {
             // Calculate based on viewport while maintaining aspect ratio
-            const viewportWidth = window.innerWidth;
-            const viewportHeight = window.innerHeight;
+            const viewportWidth = overlayWindow().innerWidth;
+            const viewportHeight = overlayWindow().innerHeight;
             const aspectRatio = baseWidth / baseHeight;
 
             if (viewportWidth / viewportHeight > aspectRatio) {
@@ -696,14 +703,14 @@ export const TranslatedTextOverlay: VFC<{
             );
         }
         // Put the popup on the half of the screen away from the tapped box
-        const side = clientX < window.innerWidth / 2 ? 'right' : 'left';
+        const side = clientX < overlayWindow().innerWidth / 2 ? 'right' : 'left';
         lookupCounter.current += 1;
         setLookup({ index, offset, side, key: lookupCounter.current, viaController: false });
     };
 
     const openLookupFromController = (index: number) => {
         const region = regions[index];
-        let centerX = window.innerWidth / 2;
+        let centerX = overlayWindow().innerWidth / 2;
         if (imgRef.current) {
             const imgRect = imgRef.current.getBoundingClientRect();
             const { widthFactor } = getScalingFactor();
@@ -713,7 +720,7 @@ export const TranslatedTextOverlay: VFC<{
         setLookup({
             index,
             offset: firstJapaneseOffset(region.text),
-            side: centerX < window.innerWidth / 2 ? 'right' : 'left',
+            side: centerX < overlayWindow().innerWidth / 2 ? 'right' : 'left',
             key: lookupCounter.current,
             viaController: true,
         });
@@ -769,9 +776,6 @@ export const TranslatedTextOverlay: VFC<{
     // The overlay reads the controller itself, but Steam's UI gets the same
     // presses. Over a running game, B there means "back" and drops the user on
     // the game's library page (Resume). Swallow Steam's cancel while visible.
-    // Plugin code runs in the shared JS context, so this uses the window the
-    // overlay is drawn in (Steam's main UI), not the global one.
-    const rootRef = useRef<HTMLDivElement>(null);
     useEffect(() => {
         const win = rootRef.current?.ownerDocument?.defaultView;
         if (!visible || !win) return;
@@ -831,8 +835,8 @@ export const TranslatedTextOverlay: VFC<{
                         const { widthFactor, heightFactor, generalFactor } = getScalingFactor();
                         const pad = 4;
                         const gap = 2;
-                        const imgWidth = imageDimensions.width || window.innerWidth;
-                        const imgHeight = imageDimensions.height || window.innerHeight;
+                        const imgWidth = imageDimensions.width || overlayWindow().innerWidth;
+                        const imgHeight = imageDimensions.height || overlayWindow().innerHeight;
 
                         // Pre-compute scaled rects for collision detection
                         const scaled = regions.map(region => ({
