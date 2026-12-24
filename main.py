@@ -2071,16 +2071,18 @@ class Plugin:
                     logger.warning(f"Attempt {attempt}: raw size {len(out)} != expected {expected_bytes} for {fw}x{fh}; re-probing dims")
                     self._fallback_dims = None
                     continue
+                if stride != fw * 3:
+                    out = b"".join(out[y * stride:y * stride + fw * 3] for y in range(fh))
 
                 if self._rgb_stddev(out) < FALLBACK_STDDEV_THRESHOLD:
                     # As above: a dark screen with little text is this even too
-                    if out[:stride] * fh != out:
+                    if out[:fw * 3] * fh != out:
                         small_frames += 1
                     if small_frames < 2:
                         logger.warning(f"Attempt {attempt}: frame too uniform (stddev < {FALLBACK_STDDEV_THRESHOLD}) - likely warmup garbage")
                         continue
 
-                png_bytes = await asyncio.to_thread(self._rgb_to_png, out, fw, fh, stride)
+                png_bytes = await asyncio.to_thread(self._rgb_to_png, out, fw, fh)
 
                 with open(screenshot_path, "wb") as f:
                     f.write(png_bytes)
@@ -2565,13 +2567,14 @@ class Plugin:
         return worst
 
     @staticmethod
-    def _rgb_to_png(frame, width, height, stride):
+    def _rgb_to_png(frame, width, height):
         """PNG from raw RGB rows. Pillow is built for the plugin's own Python 3.13
         and does not load in Decky's."""
         def chunk(kind, data):
             return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
-        rows = b"".join(b"\0" + frame[y * stride:y * stride + width * 3] for y in range(height))
+        stride = width * 3
+        rows = b"".join(b"\0" + frame[y * stride:(y + 1) * stride] for y in range(height))
         return (b"\x89PNG\r\n\x1a\n"
                 + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
                 + chunk(b"IDAT", zlib.compress(rows, 1))
