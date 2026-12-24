@@ -14,6 +14,7 @@ _BULLET_RE = re.compile(r"^(?:[-*•·▪●‣◦›»]|\d{1,3}[.)])(?:\s|$)")
 _LINE_ENDERS = set("」』）】］〉》〕：")
 _PUNCTUATION_RE = re.compile(r"[.!?。！？।…、，,،]")
 _COMMAS = set("、，,،")
+_LABEL_MIN_CHARS = 16
 
 # Scripts without capital letters, which show in others whether a sentence goes on
 _NO_SPACE = {"Hiragana", "Katakana", "Han"}
@@ -42,16 +43,17 @@ def _joiner(prev: str, last: str, line: str, longest: int, is_prose: bool, label
         space = "" if _written_in(prev, _NO_SPACE) or _written_in(line, _NO_SPACE) else " "
         # Wrapped lines are about as long as the box is wide; a menu has no punctuation
         full = len(last) >= max(6, 0.6 * longest)
-        if not space and last.endswith(_JAPANESE_GOES_ON):
+        # もの / ひと are menu entries
+        if not space and last.endswith(_JAPANESE_GOES_ON) and not re.fullmatch("[ぁ-ん]{2}", last):
             return space
         if last[-1] in _COMMAS or (is_prose and full) or (len(prev) >= 20 and not space):
             return space
         return None
     if prev.endswith(","):
         return " "
-    # Wrapped label/title ending on a single capitalized word. Two single words
-    # are a menu: Options / Quit
-    if (((labels and " " in prev) or is_prose) and line[0].isalpha() and line[0].isupper()
+    # Wrapped label/title ending on a single capitalized word. Short lines are a
+    # menu: New Game / Continue
+    if (((labels and len(prev) >= _LABEL_MIN_CHARS) or is_prose) and line[0].isalpha() and line[0].isupper()
             and prev[-1].isalpha() and prev[-1].islower()
             and len(line.split()) == 1):
         return " "
