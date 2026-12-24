@@ -168,6 +168,20 @@ export class TextRecognizer {
                 // further is even lower -- stop checking
                 if (rb.rect.top - ra.rect.bottom > medianH) break;
 
+                // Columns of vertical text start at the same height, and the last
+                // one is often short: compare tops and widths instead
+                if (isVerticalColumn(ra) && isVerticalColumn(rb)) {
+                    const wA = ra.rect.right - ra.rect.left;
+                    const wB = rb.rect.right - rb.rect.left;
+                    const colGap = Math.max(ra.rect.left, rb.rect.left) - Math.min(ra.rect.right, rb.rect.right);
+                    const colWidth = Math.min(wA, wB);
+                    if (Math.max(wA, wB) <= 1.5 * colWidth && colGap <= colWidth
+                        && Math.abs(ra.rect.top - rb.rect.top) <= colWidth) {
+                        uf.union(indexed[a].i, indexed[b].i);
+                    }
+                    continue;
+                }
+
                 const yCenterA = (ra.rect.top + ra.rect.bottom) / 2;
                 const yCenterB = (rb.rect.top + rb.rect.bottom) / 2;
                 if (Math.abs(yCenterA - yCenterB) > 0.5 * medianH) continue;

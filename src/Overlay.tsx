@@ -444,6 +444,17 @@ function estimateCharOffset(region: TranslatedRegion, x: number, y: number): num
         return clamp(Math.floor(((y - top) / height) * text.length), text.length - 1);
     }
 
+    // Several columns of vertical text, first one on the right: characters are
+    // about square, so see which way round the text fills the box that way
+    const longest = Math.max(1, ...lines.map(l => l.length));
+    const squareness = (w: number, h: number) => Math.abs(Math.log(w / h));
+    if (/[\u3040-\u30ff\u3400-\u9fff]/.test(text)
+        && squareness(width / lines.length, height / longest) < squareness(width / longest, height / lines.length)) {
+        const column = clamp(Math.floor(((right - x) / width) * lines.length), lines.length - 1);
+        const row = clamp(Math.floor(((y - top) / height) * longest), Math.max(0, lines[column].length - 1));
+        return lines.slice(0, column).reduce((n, l) => n + l.length + 1, 0) + row;
+    }
+
     const lineIndex = clamp(Math.floor(((y - top) / height) * lines.length), lines.length - 1);
     const line = lines[lineIndex];
     const charIndex = clamp(Math.floor(((x - left) / width) * line.length), Math.max(0, line.length - 1));
