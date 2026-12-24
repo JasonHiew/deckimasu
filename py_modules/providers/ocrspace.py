@@ -8,11 +8,11 @@ import json
 import os
 import subprocess
 from datetime import datetime, date
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import requests
 
-from .base import OCRProvider, ProviderType, TextRegion, NetworkError, RateLimitError
+from .base import OCRProvider, ProviderType, TextRegion, NetworkError, RateLimitError, join_words
 from . import python_runtime
 
 logger = logging.getLogger(__name__)
@@ -218,14 +218,17 @@ class OCRSpaceProvider(OCRProvider):
             return 2
         return 1
 
-    def _compress_image(self, image_data: bytes) -> bytes:
+    def _compress_image(self, image_data: bytes) -> Tuple[bytes, float, float]:
         """
         Compress image to fit within OCR.space size limit (1MB).
         Spawns a Python 3.13 subprocess for PIL access, since the Decky main
         process runs Python 3.11 and can't load cp313 C extensions.
+
+        Returns the image and how much smaller it was made (width and height
+        factors), since OCR.space answers in the coordinates of what it is sent.
         """
         if len(image_data) <= MAX_FILE_SIZE:
-            return image_data
+            return image_data, 1.0, 1.0
 
         logger.debug(f"Image size {len(image_data)} bytes exceeds limit, compressing...")
 
@@ -237,7 +240,7 @@ class OCRSpaceProvider(OCRProvider):
                     "Image compression unavailable: no Python 3.13 runtime found. "
                     "Image will be sent uncompressed and likely rejected by OCR.space."
                 )
-                return image_data
+                return image_data, 1.0, 1.0
 
             script = """
 import sys, io
@@ -252,8 +255,13 @@ max_size = int(sys.argv[1])
 quality = 85
 scale = 1.0
 
+def send(size, data):
+    # First line: how much smaller the image got
+    sys.stdout.buffer.write(b"%f %f\\n" % (img.width / size[0], img.height / size[1]) + data)
+
 while True:
     out = io.BytesIO()
+    new_size = (img.width, img.height)
     if scale < 1.0:
         new_size = (int(img.width * scale), int(img.height * scale))
         img.resize(new_size, Image.Resampling.LANCZOS).save(out, format='JPEG', quality=quality, optimize=True)
@@ -261,7 +269,7 @@ while True:
         img.save(out, format='JPEG', quality=quality, optimize=True)
     result = out.getvalue()
     if len(result) <= max_size:
-        sys.stdout.buffer.write(result)
+        send(new_size, result)
         break
     if quality > 50:
         quality -= 10
@@ -272,7 +280,7 @@ while True:
         out = io.BytesIO()
         new_size = (int(img.width * 0.5), int(img.height * 0.5))
         img.resize(new_size, Image.Resampling.LANCZOS).save(out, format='JPEG', quality=40, optimize=True)
-        sys.stdout.buffer.write(out.getvalue())
+        send(new_size, out.getvalue())
         break
 """
             env = os.environ.copy()
@@ -296,18 +304,19 @@ while True:
 
             if result.returncode != 0:
                 logger.error(f"Image compression subprocess failed: {result.stderr.decode()[:500]}")
-                return image_data
+                return image_data, 1.0, 1.0
 
-            compressed = result.stdout
+            header, _, compressed = result.stdout.partition(b"\n")
             if not compressed:
                 logger.error("Image compression subprocess returned empty output")
-                return image_data
+                return image_data, 1.0, 1.0
             logger.debug(f"Compressed to {len(compressed)} bytes via subprocess")
-            return compressed
+            scale_x, scale_y = (float(v) for v in header.split())
+            return compressed, scale_x, scale_y
 
         except Exception as e:
             logger.error(f"Image compression failed: {e}")
-            return image_data
+            return image_data, 1.0, 1.0
 
     async def recognize(self, image_data: bytes, language: str = "auto") -> List[TextRegion]:
         """
@@ -322,7 +331,7 @@ while True:
         """
         try:
             # Compress image if needed
-            image_data = self._compress_image(image_data)
+            image_data, scale_x, scale_y = await asyncio.to_thread(self._compress_image, image_data)
 
             # Encode image to base64
             image_base64 = base64.b64encode(image_data).decode('utf-8')
@@ -382,6 +391,14 @@ while True:
 
             result = response.json()
             text_regions = self._parse_response(result)
+            if scale_x != 1.0 or scale_y != 1.0:
+                for region in text_regions:
+                    region.rect = {
+                        "left": round(region.rect["left"] * scale_x),
+                        "top": round(region.rect["top"] * scale_y),
+                        "right": round(region.rect["right"] * scale_x),
+                        "bottom": round(region.rect["bottom"] * scale_y),
+                    }
 
             # Only increment daily counter on successful recognition
             if text_regions:
@@ -462,7 +479,7 @@ while True:
                 return None
 
             # Combine words to get line text
-            line_text = ' '.join(w.get('WordText', '') for w in words).strip()
+            line_text = join_words([w.get('WordText', '') for w in words]).strip()
             if not line_text:
                 return None
 

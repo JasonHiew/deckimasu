@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import List, Dict, Tuple, Optional
 from enum import Enum
+import re
 
 
 class NetworkError(Exception):
@@ -75,6 +76,28 @@ class TextRegion:
         if self.translated_text is not None:
             d["translatedText"] = self.translated_text
         return d
+
+
+# Kana, kanji and full-width punctuation: written without spaces between words
+# (Korean is not here: it does use spaces)
+_NO_SPACE_CHAR = re.compile(r"[\u3000-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uff9f]")
+
+
+def word_separator(before: str, after: str) -> str:
+    """What goes between two words that OCR returned separately."""
+    if not before or not after:
+        return ""
+    if _NO_SPACE_CHAR.match(before[-1]) or _NO_SPACE_CHAR.match(after[0]):
+        return ""
+    return " "
+
+
+def join_words(words: List[str]) -> str:
+    text = ""
+    for word in words:
+        if word:
+            text += word_separator(text, word) + word
+    return text
 
 
 class OCRProvider(ABC):
