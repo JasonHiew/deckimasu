@@ -12,8 +12,11 @@ import re
 import sys
 
 # Sentence ends: split here so each model input stays short (the model was
-# trained on sentences; long OCR paragraphs drift)
-_SENTENCE_END = re.compile(r"(?<=[。！？!?])")
+# trained on sentences; long OCR paragraphs drift). Not inside "！？", and a
+# closing quote stays with its sentence: 「待て！ and 」 alone translate badly
+_SENTENCE_END = re.compile(
+    r"(?<=[。！？!?])(?![。！？!?」』）)”\"…])"
+    r"|(?<=[。！？!?][」』）)”])(?=[「『（(“])")
 
 
 def prepare(text):
