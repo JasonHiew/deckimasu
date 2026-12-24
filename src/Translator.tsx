@@ -330,6 +330,8 @@ export class GameTranslatorLogic {
     }
 
     private scheduleLive(delay: number): void {
+        // The clock can be set back by hours during a pass, once Wi-Fi is up
+        delay = Math.min(delay, 10000);
         if (!this.liveEnabled) return;
         this.liveTimer = setTimeout(() => {
             const started = Date.now();
@@ -348,8 +350,9 @@ export class GameTranslatorLogic {
             this.liveState.clear();
             return;
         }
-        // Translation service refused requests recently: keep the labels, wait
-        if (Date.now() < this.liveBackoffUntil) return;
+        // Translation service refused requests recently: keep the labels, wait.
+        // Not Date.now(), for the same reason
+        if (performance.now() < this.liveBackoffUntil) return;
         const shot = await call<[string], { path: string; width?: number; height?: number }>(
             'live_capture', Router.MainRunningApp?.display_name || '');
         // A leftover file is purged before the next capture
@@ -375,7 +378,7 @@ export class GameTranslatorLogic {
         // service is refusing requests, pause the loop for a minute
         if (translated.some(r => r.translationFailed)) {
             translated = translated.filter(r => !r.translationFailed);
-            this.liveBackoffUntil = Date.now() + 60000;
+            this.liveBackoffUntil = performance.now() + 60000;
         }
         if (this.hideIdenticalTranslations) {
             translated = translated.filter(r => r.translatedText.trim().toLowerCase() !== r.text.trim().toLowerCase());

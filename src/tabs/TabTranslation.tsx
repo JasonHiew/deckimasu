@@ -211,7 +211,7 @@ const CacheEntriesModal: VFC<{ closeModal?: () => void; onCleared?: () => void }
     // A tap can fire both onClick and onActivate; open the browser once
     const lastOpen = useRef(0);
     const openInDictionary = (text: string) => {
-        const now = Date.now();
+        const now = performance.now();
         if (now - lastOpen.current < 500) return;
         lastOpen.current = now;
         showModal(<DictionaryBrowserModal text={text} />);

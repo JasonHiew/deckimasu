@@ -76,7 +76,7 @@ export const TabBookmarks: VFC = () => {
     // A tap can fire both onClick and onActivate; open the browser once
     const lastOpen = useRef(0);
     const open = (b: Bookmark) => {
-        const now = Date.now();
+        const now = performance.now();
         if (now - lastOpen.current < 500) return;
         lastOpen.current = now;
         const inContext = b.context && b.context.includes(b.term);
