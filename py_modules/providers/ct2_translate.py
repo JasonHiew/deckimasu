@@ -124,21 +124,34 @@ def _should_skip_translation(src: str) -> bool:
     return False
 
 
-def _normalize_caps(src: str):
+def _lower(s: str, lang: str) -> str:
+    """Turkish has two letters: I/ı and İ/i"""
+    if lang == "tr":
+        s = s.replace("I", "ı").replace("İ", "i")
+    return s.lower()
+
+
+def _upper(s: str, lang: str) -> str:
+    if lang == "tr":
+        s = s.replace("i", "İ")
+    return s.upper()
+
+
+def _normalize_caps(src: str, lang: str = ""):
     """Lowercase short ALL-CAPS strings; NLLB handles cased text better.
     Caller re-uppercases the output."""
     stripped = src.strip()
     upper = sum(1 for c in stripped if c.isupper())
     cased = upper + sum(1 for c in stripped if c.islower())
     if cased >= 4 and upper / cased >= 0.9:
-        return stripped.lower(), True
+        return _lower(stripped, lang), True
     return src, False
 
 
-def _sentence_case(s: str) -> str:
+def _sentence_case(s: str, lang: str = "") -> str:
     for i, c in enumerate(s):
         if c.isalpha():
-            return s[:i] + c.upper() + s[i + 1:]
+            return s[:i] + _upper(c, lang) + s[i + 1:]
     return s
 
 
@@ -264,16 +277,16 @@ def _route_line(text: str, src_code: str, tgt_code: str):
     return "translate", src_code
 
 
-def _build_frags(body: str, was_caps: bool) -> List[dict]:
+def _build_frags(body: str, was_caps: bool, lang: str) -> List[dict]:
     fragments = [body]
     split = _split_sentences(body, was_caps)
     if len(split) > 1:
         fragments = split
     frags = []
     for f in fragments:
-        source = f.upper() if was_caps else f
+        source = _upper(f, lang) if was_caps else f
         if was_caps:
-            f = _sentence_case(f)
+            f = _sentence_case(f, lang)
         f, punct_added = _append_terminal_punct(f)
         frags.append({"text": f, "source": source, "caps": was_caps,
                       "punct": punct_added, "idx": None})
@@ -481,7 +494,7 @@ class CT2TranslateProvider(TranslationProvider):
             self._translate_batch_sync, texts, source_lang, target_lang
         )
 
-    def _retry_whole_lines(self, lines_meta, fallback_flags, tgt_nllb):
+    def _retry_whole_lines(self, lines_meta, fallback_flags, target_lang):
         """One word alone ("Nein!") is often rejected, but fine with the rest of
         its line. Longer lines keep their sentences: whole, they would lose some."""
         retry = [
@@ -495,7 +508,7 @@ class CT2TranslateProvider(TranslationProvider):
             "cmd": "translate",
             "texts": [lm["body"] for lm in retry],
             "src_langs": [lm["tag"] for lm in retry],
-            "tgt_lang": tgt_nllb,
+            "tgt_lang": NLLB_LANG_MAP[target_lang],
         })
         if not result.get("ok"):
             return
@@ -503,7 +516,7 @@ class CT2TranslateProvider(TranslationProvider):
             retry, result.get("translations") or [], result.get("fallbacks") or []
         ):
             if not rejected and out.strip():
-                lm["whole"] = out.upper() if lm["caps"] else out
+                lm["whole"] = _upper(out, target_lang) if lm["caps"] else out
 
     def _translate_batch_sync(
         self, texts: List[str], source_lang: str, target_lang: str
@@ -555,7 +568,7 @@ class CT2TranslateProvider(TranslationProvider):
                     lines_meta.append({"orig": line, "sep": sep,
                                        "kind": "skip", "frags": []})
                     continue
-                body, was_caps = _normalize_caps(line)
+                body, was_caps = _normalize_caps(line, source_lang)
                 # Route on the lowercased body: LID misreads ALL-CAPS text
                 kind, route = _route_line(body, source_lang, target_lang)
                 if kind == "passthrough":
@@ -569,7 +582,7 @@ class CT2TranslateProvider(TranslationProvider):
                     lines_meta.append({"orig": line, "sep": sep,
                                        "kind": "translate",
                                        "body": body, "caps": was_caps,
-                                       "frags": _build_frags(body, was_caps),
+                                       "frags": _build_frags(body, was_caps, source_lang),
                                        "tag": NLLB_LANG_MAP.get(route) or src_nllb})
             slots.append({"source": t, "kind": "translate",
                           "start": start, "end": len(lines_meta)})
@@ -605,7 +618,7 @@ class CT2TranslateProvider(TranslationProvider):
                 else:
                     lm["kind"] = "translate"
                     lm["tag"] = NLLB_LANG_MAP.get(code) or src_nllb
-                    lm["frags"] = _build_frags(lm["body"], lm["caps"])
+                    lm["frags"] = _build_frags(lm["body"], lm["caps"], source_lang)
 
         # Dedupe identical fragments (repeated UI strings, names, HP/Lv labels)
         unique_fragments = []
@@ -675,7 +688,7 @@ class CT2TranslateProvider(TranslationProvider):
             unique_translations = []
             fallback_flags = []
 
-        self._retry_whole_lines(lines_meta, fallback_flags, tgt_nllb)
+        self._retry_whole_lines(lines_meta, fallback_flags, target_lang)
 
         translations = []
         for slot in slots:
@@ -703,7 +716,7 @@ class CT2TranslateProvider(TranslationProvider):
                     if fe["punct"]:
                         out = out.rstrip().rstrip(_TRAILING_ENDERS).rstrip()
                     if fe["caps"]:
-                        out = out.upper()
+                        out = _upper(out, target_lang)
                     pieces.append(out)
                 # A rejected sentence stays as it is, the others are still useful
                 if failed == len(lm["frags"]):
