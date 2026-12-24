@@ -24,6 +24,8 @@ export const LANGUAGE_WEB_FONTS: Record<string, string[]> = {
     hi: ['Noto Serif Devanagari', 'Kalam', 'Kurale'], // Hindi
     ar: ['Noto Nastaliq Urdu', 'Changa', 'Rakkas'], // Arabic
     el: ['Open Sans', 'Roboto Slab', 'Press Start 2P', 'Playpen Sans'], // Greek
+    // Vietnamese: the default fonts that have letters such as ế and ữ
+    vi: ['Open Sans', 'Montserrat', 'Nunito', 'Raleway', 'Exo 2', 'Roboto Slab', 'Merriweather', 'Lora', 'Shantell Sans'],
 };
 
 export function getWebFontsForLanguage(targetLanguage: string): string[] {

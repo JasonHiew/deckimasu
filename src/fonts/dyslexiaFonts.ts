@@ -16,10 +16,10 @@ const DYSLEXIA_FONT_DEFS: DyslexiaFontDef[] = [
             'https://cdn.jsdelivr.net/npm/@fontsource/opendyslexic@5.2.5/400.css',
             'https://cdn.jsdelivr.net/npm/@fontsource/opendyslexic@5.2.5/700.css',
         ],
-        availableFor: 'Latin languages',
+        availableFor: 'Latin/Greek languages',
     },
-    { name: 'Lexend', source: 'google', availableFor: 'Latin/Greek languages' },
-    { name: 'Atkinson Hyperlegible Next', source: 'google', availableFor: 'Latin/Greek languages' },
+    { name: 'Lexend', source: 'google', availableFor: 'Latin languages' },
+    { name: 'Atkinson Hyperlegible Next', source: 'google', availableFor: 'Latin languages' },
     { name: 'Andika', source: 'google', availableFor: 'Latin/Cyrillic languages' },
     // Japanese
     { name: 'BIZ UDGothic', source: 'google', availableFor: 'Japanese' },
@@ -61,8 +61,10 @@ const LANGUAGE_DYSLEXIA_FONTS: Record<string, string[]> = {
     hi: ['Noto Sans Devanagari'],
     // Arabic
     ar: ['Noto Sans Arabic'],
-    // Greek – Atkinson Hyperlegible Next & Lexend cover Greek glyphs
-    el: ['Atkinson Hyperlegible Next', 'Lexend'],
+    // Greek – the Latin ones from Google have no Greek letters
+    el: ['OpenDyslexic'],
+    // Vietnamese – Atkinson Hyperlegible Next lacks letters such as ế and ữ
+    vi: ['OpenDyslexic', 'Lexend', 'Andika'],
 };
 
 const DEFAULT_DYSLEXIA_FONTS = ['OpenDyslexic', 'Lexend', 'Atkinson Hyperlegible Next', 'Andika'];
