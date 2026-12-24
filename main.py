@@ -2242,10 +2242,22 @@ class Plugin:
             logger.error(traceback.format_exc())
             return False
 
+    # Set while a game is stopped. The interface knows it too, but forgets it when
+    # Steam's interface restarts, and is gone when the plugin is unloaded.
+    _paused_pid = None
+
+    async def resume_left_paused(self) -> bool:
+        pid = self._paused_pid
+        if not pid:
+            return False
+        logger.info(f"Resuming process {pid}, which was left paused")
+        return await self.resume(pid)
+
     async def pause(self, pid: int) -> bool:
         logger.debug(f"Pausing process {pid}")
         if not pid:
             return False
+        self._paused_pid = pid
 
         pids = get_all_children(pid)
         if pids:
@@ -2271,6 +2283,7 @@ class Plugin:
         logger.debug(f"Resuming process {pid}")
         if not pid:
             return False
+        self._paused_pid = None
 
         pids = get_all_children(pid)
         if pids:
@@ -3447,6 +3460,8 @@ class Plugin:
     async def _unload(self):
         logger.info("Unloading plugin")
         try:
+            await self.resume_left_paused()
+
             if self._provider_manager:
                 self._provider_manager.shutdown()
 

@@ -73,6 +73,13 @@ export class GameTranslatorLogic {
         this.shortcutInput = new Input();
 
         // Set up listener for translate, dismiss, and toggle actions
+        // Steam's interface can restart with the overlay open; the overlay is gone then, so
+        // the game must not stay paused behind it
+        this.pauseQueue = call<[], boolean>('resume_left_paused').then(
+            () => undefined,
+            error => logger.error('Translator', 'Could not resume a game left paused', error)
+        );
+
         this.shortcutInput.onShortcutPressed((actionType: ActionType) => {
             // Only process inputs if the plugin is enabled
             if (!this.enabled) return;
