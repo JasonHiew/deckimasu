@@ -7,6 +7,8 @@ import shutil
 import threading
 from typing import Dict, Optional
 
+from .model_download import DownloadError, download_file
+
 logger = logging.getLogger(__name__)
 
 # Map plugin language codes to NLLB-200 language codes
@@ -140,8 +142,6 @@ class NLLBDownloader:
 
     def _download_model(self):
         """Download model files from HuggingFace. Runs in background thread."""
-        import requests
-
         temp_dir = os.path.join(self._models_dir, f"{MODEL_DIR_NAME}.downloading")
         final_dir = self.get_model_dir()
 
@@ -154,42 +154,22 @@ class NLLBDownloader:
                 if self._download_cancel:
                     raise Exception("Download cancelled")
 
-                url = HF_BASE_URL.format(filename=filename)
-                dest = os.path.join(temp_dir, filename)
-                is_required = filename in REQUIRED_MODEL_FILES
+                downloaded = 0
+
+                def on_bytes(n):
+                    nonlocal downloaded
+                    downloaded += n
+                    if filename == "model.bin":
+                        with self._lock:
+                            self._download_progress = min(0.99, downloaded / (MODEL_APPROX_MB * 1e6))
 
                 try:
-                    resp = requests.get(url, stream=True, timeout=30)
-
-                    if resp.status_code == 404:
-                        if is_required:
-                            raise Exception(f"Required file not found: {filename}")
-                        continue
-                    elif resp.status_code == 429:
-                        raise Exception("Too many requests. Try again later.")
-                    elif resp.status_code != 200:
-                        if is_required:
-                            raise Exception(f"HTTP {resp.status_code} downloading {filename}")
-                        continue
-
-                    total_size = int(resp.headers.get('content-length', 0))
-                    downloaded = 0
-
-                    with open(dest, 'wb') as f:
-                        for chunk in resp.iter_content(chunk_size=1024 * 256):
-                            if self._download_cancel:
-                                raise Exception("Download cancelled")
-                            f.write(chunk)
-                            downloaded += len(chunk)
-
-                            if filename == "model.bin" and total_size > 0:
-                                with self._lock:
-                                    self._download_progress = downloaded / total_size
-
-                except requests.ConnectionError:
-                    raise Exception("Cannot reach model server. Check internet connection.")
-                except requests.Timeout:
-                    raise Exception("Download timed out. Check internet connection.")
+                    download_file(HF_BASE_URL.format(filename=filename), os.path.join(temp_dir, filename),
+                                  on_bytes, lambda: self._download_cancel)
+                except DownloadError as e:
+                    if filename in REQUIRED_MODEL_FILES or e.status in (None, 429):
+                        raise
+                    os.remove(os.path.join(temp_dir, filename))
 
             for req_file in REQUIRED_MODEL_FILES:
                 if not os.path.exists(os.path.join(temp_dir, req_file)):

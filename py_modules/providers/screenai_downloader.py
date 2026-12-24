@@ -10,6 +10,8 @@ import threading
 import zipfile
 from typing import Dict, Optional
 
+from .model_download import download_file
+
 logger = logging.getLogger(__name__)
 
 # Linux CIPD build is x86_64-only; no arch suffix needed. Steam Deck fits.
@@ -25,7 +27,7 @@ PRPC_PREFIX = b")]}'"
 
 SCREENAI_DIR_NAME = "screen_ai"
 
-# Shown in the UI before the real Content-Length is known.
+# Shown in the UI, and what the progress bar counts up to.
 APPROX_SIZE_MB = 120
 
 # CIPD package nests everything under resources/ at the zip root.
@@ -194,8 +196,6 @@ class ScreenAIDownloader:
         return signed
 
     def _download(self):
-        import requests
-
         zip_path = os.path.join(self._base_dir, f"{SCREENAI_DIR_NAME}.tmpzip")
         staging_dir = os.path.join(
             self._base_dir, f"{SCREENAI_DIR_NAME}.downloading"
@@ -207,33 +207,19 @@ class ScreenAIDownloader:
             if self._download_cancel:
                 raise Exception("Download cancelled")
 
-            try:
-                resp = requests.get(signed_url, stream=True, timeout=60)
-            except requests.ConnectionError:
-                raise Exception("Cannot reach the remote resource. Check internet connection.")
-            except requests.Timeout:
-                raise Exception("Connection timed out. Check internet connection.")
-
-            if resp.status_code != 200:
-                raise Exception(f"HTTP {resp.status_code} fetching package")
-
-            total = int(resp.headers.get("content-length") or 0)
             downloaded = 0
 
-            with open(zip_path, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=1024 * 256):
-                    if self._download_cancel:
-                        raise Exception("Download cancelled")
-                    if not chunk:
-                        continue
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    if total > 0:
-                        with self._lock:
-                            # Cap at 95% so the bar isn't pinned during unzip.
-                            self._download_progress = min(
-                                0.95, downloaded / total * 0.95
-                            )
+            def on_bytes(n):
+                nonlocal downloaded
+                downloaded += n
+                with self._lock:
+                    # Cap at 95% so the bar isn't pinned during unzip.
+                    self._download_progress = min(
+                        0.95, downloaded / (APPROX_SIZE_MB * 1e6) * 0.95
+                    )
+
+            download_file(signed_url, zip_path, on_bytes,
+                          lambda: self._download_cancel, timeout=60)
 
             if self._download_cancel:
                 raise Exception("Download cancelled")
