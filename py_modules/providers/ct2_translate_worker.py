@@ -312,7 +312,10 @@ def main():
                     if per_token < lowest or len(tokens) > input_token_count * 2 + 2:
                         fallback = True
                 else:
-                    if per_token < -1.0 and len(tokens) > input_token_count * 2:
+                    # Below -1.5 it is made up: "Gained 3 potions" in Chinese became "The
+                    # first time I saw the water, I was very happy."
+                    if per_token < -1.5 or (
+                            per_token < -1.0 and len(tokens) > input_token_count * 2):
                         fallback = True
                 if not fallback and _has_oscillatory_repetition(tokens):
                     fallback = True
