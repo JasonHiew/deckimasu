@@ -114,6 +114,14 @@ function computeMedianHeight(regions: TextRegion[]): number {
     return heights[Math.floor(heights.length / 2)];
 }
 
+// A column of vertical Japanese or Chinese text
+function isVerticalColumn(region: TextRegion): boolean {
+    const { left, top, right, bottom } = region.rect;
+    return Array.from(region.text).length >= 2
+        && bottom - top > 1.5 * (right - left)
+        && /[\u3040-\u30ff\u3400-\u9fff]/.test(region.text);
+}
+
 export class TextRecognizer {
     private confidenceThreshold: number = 0.6;
     private groupingPower: number = 0.25;
@@ -365,10 +373,14 @@ export class TextRecognizer {
                 continue;
             }
 
+            // Columns side by side read from right to left, one line each
+            const columns = direction === "horizontal" && indices.every(i => isVerticalColumn(regions[i]));
+
             // Sort: left-to-right for horizontal, top-to-bottom for vertical
             const sorted = indices
                 .map(i => regions[i])
                 .sort((a, b) => {
+                    if (columns) return b.rect.left - a.rect.left;
                     if (direction === "horizontal") return a.rect.left - b.rect.left;
                     const yCenterA = (a.rect.top + a.rect.bottom) / 2;
                     const yCenterB = (b.rect.top + b.rect.bottom) / 2;
@@ -392,13 +404,13 @@ export class TextRecognizer {
 
             for (let i = 1; i < sorted.length; i++) {
                 const region = sorted[i];
-                const separator = direction === "horizontal"
-                    ? this.getHorizontalSpacing(sorted[i - 1], region, medianH)
-                    : "\n";
+                // The translation may be in a language that does use spaces
+                const separator = (before: string, after: string) =>
+                    direction === "horizontal" && !columns ? this.getHorizontalSpacing(before, after) : "\n";
 
-                combinedText += separator + region.text;
+                combinedText += separator(sorted[i - 1].text, region.text) + region.text;
                 if (combinedTranslatedText !== null && region.translatedText) {
-                    combinedTranslatedText += separator + region.translatedText;
+                    combinedTranslatedText += separator(combinedTranslatedText, region.translatedText) + region.translatedText;
                 }
 
                 combinedRect = {
@@ -446,18 +458,19 @@ export class TextRecognizer {
     }
 
     // Spacing for horizontal (same-line) merging
-    private getHorizontalSpacing(a: TextRegion, b: TextRegion, medianH: number): string {
+    private getHorizontalSpacing(a: string, b: string): string {
         // No space before closing punctuation
-        if (/^[.,!?:;)\]"'\u3002\u3001\uFF09\u300D\u300F\u3011\u3009\u300B)]/.test(b.text)) {
+        if (/^[.,!?:;)\]"'\u3002\u3001\uFF09\u300D\u300F\u3011\u3009\u300B)]/.test(b)) {
             return "";
         }
         // No space after opening punctuation
-        if (/[(\["'\uFF08\u300C\u300E\u3010\u3008\u300A(]\s*$/.test(a.text)) {
+        if (/[(\["'\uFF08\u300C\u300E\u3010\u3008\u300A(]\s*$/.test(a)) {
             return "";
         }
 
-        const cjkPattern = /[\u3000-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/;
-        if (cjkPattern.test(a.text.slice(-1)) || cjkPattern.test(b.text.charAt(0))) {
+        // Not Hangul: Korean puts spaces between words
+        const cjkPattern = /[\u3000-\u30FF\u31F0-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
+        if (cjkPattern.test(a.slice(-1)) || cjkPattern.test(b.charAt(0))) {
             return "";
         }
 
@@ -510,7 +523,12 @@ export class TextRecognizer {
             const target = result[into];
             const source = result[from];
             const sourceAbove = (source.rect.top + source.rect.bottom) / 2 < (target.rect.top + target.rect.bottom) / 2;
-            target.text = sourceAbove ? `${source.text}\n${target.text}` : `${target.text}\n${source.text}`;
+            const join = (into: string, from: string) => sourceAbove ? `${from}\n${into}` : `${into}\n${from}`;
+            target.text = join(target.text, source.text);
+            // Gemini translates while it reads; keep that text too
+            if (target.translatedText && source.translatedText) {
+                target.translatedText = join(target.translatedText, source.translatedText);
+            }
             removed.add(from);
         };
 
