@@ -800,6 +800,7 @@ class TritonHidrawMonitor:
         self.device_paths = []
         self.running = False
         self.thread = None
+        self._stop = threading.Event()
         self.event_queue = queue.Queue(maxsize=100)
         self.current_buttons = set()
         self.press_counts = {}
@@ -847,9 +848,10 @@ class TritonHidrawMonitor:
     def start(self):
         if self.running:
             return True
+        # Runs without a dongle too: it can be plugged in at any time
         if not self.initialize_device():
-            logger.info("No Triton dongle present; TritonHidrawMonitor not started")
-            return False
+            logger.info("No Triton dongle present; waiting for one")
+        self._stop.clear()
         self.running = True
         self.thread = threading.Thread(target=self._monitor_loop, daemon=True)
         self.thread.start()
@@ -858,6 +860,7 @@ class TritonHidrawMonitor:
 
     def stop(self):
         self.running = False
+        self._stop.set()
         if self.thread is not None:
             self.thread.join(timeout=2.0)
             self.thread = None
@@ -886,7 +889,7 @@ class TritonHidrawMonitor:
             try:
                 if not self.initialized or not self.device_fds:
                     if not self.initialize_device():
-                        time.sleep(reconnect_delay)
+                        self._stop.wait(reconnect_delay)
                         continue
 
                 r, _, _ = select.select(self.device_fds, [], [], 0.1)
@@ -903,7 +906,7 @@ class TritonHidrawMonitor:
                             logger.error("Too many Triton read errors, reconnecting")
                             self._close_devices()
                             self.initialized = False
-                            time.sleep(reconnect_delay)
+                            self._stop.wait(reconnect_delay)
                         break
 
                     if len(data) >= 6 and data[0] == self.REPORT_ID_INPUT:
