@@ -12,6 +12,8 @@ from .wrapped_lines import join_wrapped_lines
 
 logger = logging.getLogger(__name__)
 
+MAX_TEXTS_PER_REQUEST = 128
+
 
 class GoogleTranslateProvider(TranslationProvider):
     """Translation provider using Google Cloud Translation API."""
@@ -74,7 +76,7 @@ class GoogleTranslateProvider(TranslationProvider):
 
         try:
             results = await self.translate_batch([text], source_lang, target_lang)
-            return results[0] if results else text
+            return results[0] if results and results[0] is not None else text
         except Exception as e:
             logger.error(f"Translation error: {e}")
             return text
@@ -89,14 +91,23 @@ class GoogleTranslateProvider(TranslationProvider):
             target_lang: Target language code
 
         Returns:
-            List of translated texts
+            List of translated texts; None marks a text that could not be
+            translated, so it is neither cached nor taken for a real result
         """
-        if not self._api_key:
-            logger.error("Google Translate API key not configured")
-            return texts
-
         if not texts:
             return texts
+
+        if not self._api_key:
+            logger.error("Google Translate API key not configured")
+            return [None] * len(texts)
+
+        # The API rejects requests with more than 128 texts
+        if len(texts) > MAX_TEXTS_PER_REQUEST:
+            translated = []
+            for i in range(0, len(texts), MAX_TEXTS_PER_REQUEST):
+                translated += await self.translate_batch(
+                    texts[i:i + MAX_TEXTS_PER_REQUEST], source_lang, target_lang)
+            return translated
 
         try:
             url = f"{self._endpoint}?key={self._api_key}"
@@ -130,21 +141,18 @@ class GoogleTranslateProvider(TranslationProvider):
                     raise ApiKeyError(reason)
                 if reason == "Rate limited":
                     raise RateLimitError(reason)
-                return texts
+                return [None] * len(texts)
 
             result = response.json()
 
-            if 'data' in result and 'translations' in result['data']:
-                translations = result['data']['translations']
-                translated_texts = []
-                for i, translation in enumerate(translations):
-                    translated_text = translation.get('translatedText', texts[i] if i < len(texts) else '')
-                    translated_texts.append(translated_text)
+            translations = result.get('data', {}).get('translations', [])
+            if len(translations) == len(texts):
+                translated_texts = [t.get('translatedText') for t in translations]
                 logger.debug(f"Successfully translated {len(translated_texts)} texts")
                 return translated_texts
             else:
                 logger.error("Unexpected response format from Translation API")
-                return texts
+                return [None] * len(texts)
 
         except (ApiKeyError, RateLimitError):
             raise
@@ -156,7 +164,7 @@ class GoogleTranslateProvider(TranslationProvider):
             raise NetworkError("Connection timed out") from e
         except Exception as e:
             logger.error(f"Batch translation error: {e}")
-            return texts
+            return [None] * len(texts)
 
     async def test_network(self) -> tuple:
         if not self._api_key:
