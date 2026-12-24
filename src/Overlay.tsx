@@ -415,8 +415,9 @@ function calculateOriginalFontSize(region: TranslatedRegion, scalingFactor: numb
     // The OCR box hugs the characters' ink, which for Japanese is about one em
     // per line, so no room for line spacing is taken off (the label is drawn
     // with a few pixels of padding around the box anyway)
-    const boxWidth = (region.rect.right - region.rect.left) * scalingFactor;
-    const boxHeight = (region.rect.bottom - region.rect.top) * scalingFactor;
+    let boxWidth = (region.rect.right - region.rect.left) * scalingFactor;
+    let boxHeight = (region.rect.bottom - region.rect.top) * scalingFactor;
+    if (isVerticalText(region)) [boxWidth, boxHeight] = [boxHeight, boxWidth];
     if (boxWidth <= 0 || boxHeight <= 0) return 7;
     const widestEm = Math.max(1, ...lines.map(textWidthEm));
     // With furigana the first line's readings sit above the box (the label is
@@ -424,6 +425,19 @@ function calculateOriginalFontSize(region: TranslatedRegion, scalingFactor: numb
     const heightEm = lines.length + (withRuby ? RUBY_ROOM_EM * (lines.length - 1) : 0);
     const fontSize = Math.min(boxHeight / heightEm, boxWidth / widestEm) * fontScale;
     return Math.max(7, Math.min(fontSize, 64));
+}
+
+// Vertical (tategaki) text, in one or more columns. Its characters are about
+// square, so see which way round the text fills the box that way
+function isVerticalText(region: TranslatedRegion): boolean {
+    const lines = region.text.split('\n');
+    const longest = Math.max(...lines.map(l => l.length));
+    const width = Math.max(1, region.rect.right - region.rect.left);
+    const height = Math.max(1, region.rect.bottom - region.rect.top);
+    if (longest < 2 || !/[\u3040-\u30ff\u3400-\u9fff]/.test(region.text)) return false;
+    if (lines.length === 1) return height > width * 1.5;
+    const squareness = (w: number, h: number) => Math.abs(Math.log(w / h));
+    return squareness(width / lines.length, height / longest) < squareness(width / longest, height / lines.length);
 }
 
 // Best guess at which character of a box's recognized text sits under a tap.
@@ -439,17 +453,9 @@ function estimateCharOffset(region: TranslatedRegion, x: number, y: number): num
     const clamp = (v: number, max: number) => Math.max(0, Math.min(max, v));
     const lines = text.split('\n');
 
-    // A single tall line is most likely vertical (tategaki) text
-    if (lines.length === 1 && height > width * 1.5) {
-        return clamp(Math.floor(((y - top) / height) * text.length), text.length - 1);
-    }
-
-    // Several columns of vertical text, first one on the right: characters are
-    // about square, so see which way round the text fills the box that way
-    const longest = Math.max(1, ...lines.map(l => l.length));
-    const squareness = (w: number, h: number) => Math.abs(Math.log(w / h));
-    if (/[\u3040-\u30ff\u3400-\u9fff]/.test(text)
-        && squareness(width / lines.length, height / longest) < squareness(width / longest, height / lines.length)) {
+    if (isVerticalText(region)) {
+        // The first column is the one on the right
+        const longest = Math.max(1, ...lines.map(l => l.length));
         const column = clamp(Math.floor(((right - x) / width) * lines.length), lines.length - 1);
         const row = clamp(Math.floor(((y - top) / height) * longest), Math.max(0, lines[column].length - 1));
         return lines.slice(0, column).reduce((n, l) => n + l.length + 1, 0) + row;
@@ -866,6 +872,8 @@ export const TranslatedTextOverlay: VFC<{
                             const showingOriginal = showOriginalText || !region.translatedText;
                             const rubySegments = showingOriginal && getShowFurigana() ? furigana[region.text] : undefined;
                             const withRuby = !!rubySegments?.some(([, r]) => r);
+                            const vertical = showingOriginal && isVerticalText(region);
+                            const rubyRoom = withRuby ? Math.round(calculateOriginalFontSize(region, generalFactor, fontScale, true) * RUBY_ROOM_EM) : 0;
                             const fontSize = showingOriginal
                                 ? calculateOriginalFontSize(region, generalFactor, fontScale, withRuby)
                                 : calculateFontSize(region, generalFactor, fontScale);
@@ -939,16 +947,19 @@ export const TranslatedTextOverlay: VFC<{
                                     style={{
                                         position: "absolute",
                                         display: 'flex',
-                                        justifyContent: alignmentStyles.justifyContent,
-                                        alignItems: 'center',
+                                        justifyContent: vertical ? 'flex-start' : alignmentStyles.justifyContent,
+                                        alignItems: vertical ? 'flex-start' : 'center',
                                         ...positionStyles,
-                                        // Readings of the first line go above the box, so the base text stays on the game's
-                                        top: `${scaled[index].top - (withRuby ? Math.round(fontSize * RUBY_ROOM_EM) : 0)}px`,
-                                        minWidth: `${scaled[index].width}px`,
-                                        ...(useMaxContentWidth
+                                        // Readings of the first line go above the box (right of it for vertical
+                                        // text), so the base text stays on the game's
+                                        top: `${scaled[index].top - (vertical ? 0 : rubyRoom)}px`,
+                                        minWidth: `${scaled[index].width + (vertical ? rubyRoom : 0)}px`,
+                                        ...(vertical
+                                            ? { left: `${scaled[index].left}px`, right: undefined, transform: undefined, writingMode: 'vertical-rl' as const }
+                                            : useMaxContentWidth
                                             ? { width: 'max-content', maxWidth: `${labelMaxWidth}px` }
                                             : { maxWidth: `${labelMaxWidth}px` }),
-                                        minHeight: `${scaled[index].height + (withRuby ? Math.round(fontSize * RUBY_ROOM_EM) : 0)}px`,
+                                        minHeight: `${scaled[index].height + (vertical ? 0 : rubyRoom)}px`,
                                         boxSizing: 'border-box',
 
                                         backgroundColor: "rgba(0, 0, 0, 0.8)",
@@ -975,9 +986,9 @@ export const TranslatedTextOverlay: VFC<{
                                     }}
                                 >
                                     <div style={{
-                                        width: '100%',
-                                        textAlign: alignmentStyles.textAlign,
-                                        textAlignLast: translatedTextAlignment === 'justify' ? 'justify' : alignmentStyles.textAlign,
+                                        width: vertical ? undefined : '100%',
+                                        textAlign: vertical ? 'left' : alignmentStyles.textAlign,
+                                        textAlignLast: vertical ? 'left' : translatedTextAlignment === 'justify' ? 'justify' : alignmentStyles.textAlign,
                                     }}>
                                         {withRuby
                                             ? rubySegments!.map(([text, ruby], i) => ruby
