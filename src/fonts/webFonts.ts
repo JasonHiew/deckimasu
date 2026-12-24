@@ -18,8 +18,8 @@ export const WEB_FONTS: string[] = [
 export const LANGUAGE_WEB_FONTS: Record<string, string[]> = {
     ja: ['Potta One', 'Hachi Maru Pop', 'Yuji Mai', 'DotGothic16', 'Zen Antique'], // Japanese
     ko: ['Gamja Flower', 'Jua', 'Song Myung'], // Korean
-    'zh-CN': ['Noto Serif Simplified Chinese', 'ZCOOL QingKe HuangYou', 'Long Cang'], // Chinese Simplified
-    'zh-TW': ['Noto Serif Traditional Chinese', 'Potta One', 'DotGothic16'], // Chinese Traditional
+    'zh-CN': ['Noto Serif SC', 'ZCOOL QingKe HuangYou', 'Long Cang'], // Chinese Simplified
+    'zh-TW': ['Noto Serif TC', 'Potta One', 'DotGothic16'], // Chinese Traditional
     th: ['Noto Serif Thai', 'Playpen Sans Thai', 'Itim'], // Thai
     hi: ['Noto Serif Devanagari', 'Kalam', 'Kurale'], // Hindi
     ar: ['Noto Nastaliq Urdu', 'Changa', 'Rakkas'], // Arabic

@@ -570,10 +570,11 @@ export const TranslatedTextOverlay: VFC<{
         setSelectedIndex(null);
     }, [regions, visible]);
 
-    // Load font as a side-effect (network request / DOM injection)
+    // Load font as a side-effect (network request / DOM injection). Again when the
+    // overlay opens: the plugin starts before Wi-Fi is up, and that first try fails
     useEffect(() => {
         ensureFontLoaded(translatedTextFontFamily);
-    }, [translatedTextFontFamily]);
+    }, [translatedTextFontFamily, visible]);
 
     // Pure computation — no side-effects
     const translatedOverlayFontFamily = useMemo(
