@@ -22,6 +22,9 @@ logger = logging.getLogger(__name__)
 
 _JMDICT_RELEASES = "https://github.com/yomidevs/jmdict-yomitan/releases/latest/download"
 
+# How often an idle worker looks whether automatic updates are due
+_AUTO_UPDATE_RETRY_SECONDS = 30 * 60
+
 # Dictionaries shipped inside the plugin (no stable public download exists)
 _BUNDLED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bundled")
 
@@ -119,6 +122,7 @@ class DictionaryManager:
         self._status = self._idle_status()
         self._last_error = None
         self._last_message = None
+        self._auto_update_days = 0
         self._worker = threading.Thread(target=self._run_worker, name="dictionary-worker", daemon=True)
         self._worker.start()
 
@@ -256,7 +260,12 @@ class DictionaryManager:
         return max((e.get("checkedAt", 0) for e in self.store.list()), default=0)
 
     def auto_update(self, interval_days):
-        """Checks for and installs updates if the interval has elapsed. Returns True if it ran."""
+        """Checks for and installs updates if the interval has elapsed. Returns True if it ran.
+
+        The worker asks again while it is idle: at boot Wi-Fi is usually not up yet,
+        and a handheld that only sleeps may not start the plugin again for weeks.
+        """
+        self._auto_update_days = interval_days or 0
         if not interval_days or interval_days <= 0:
             return False
         last_check = self.last_update_check()
@@ -312,7 +321,14 @@ class DictionaryManager:
 
     def _run_worker(self):
         while True:
-            job = self._jobs.get()
+            try:
+                job = self._jobs.get(timeout=_AUTO_UPDATE_RETRY_SECONDS)
+            except queue.Empty:
+                try:
+                    self.auto_update(self._auto_update_days)
+                except Exception as e:
+                    logger.warning(f"Automatic dictionary update failed: {e}")
+                continue
             if job is None:
                 return
             self._cancel.clear()

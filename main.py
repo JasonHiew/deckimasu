@@ -1736,7 +1736,8 @@ class Plugin:
             elif key == "ntfy_word_link":
                 pass  # persisted below, read fresh in send_ntfy_word
             elif key == "dictionary_auto_update_days":
-                pass  # persisted below, read at startup
+                if self._dictionary_manager:
+                    self._dictionary_manager.auto_update(value)
             elif key == "overlay_controller_navigation":
                 pass  # persisted below, used by the frontend only
             else:
