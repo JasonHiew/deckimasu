@@ -56,9 +56,10 @@ _CJK_SENTENCE_END_RE = re.compile(
     r"(?:[。！？]|(?<=[\u3040-\u30ff\u3400-\u9fff])[!?])[。！？!?]*(?![。！？!?」』）)”\"'…\s])")
 
 # Comma/semicolon fallback for long prose without periods. Only runs when
-# a sentence is still above _CLAUSE_SPLIT_MIN_CHARS after the first pass.
+# a sentence is still above _CLAUSE_SPLIT_MIN_CHARS after the first pass: cut at
+# its commas, a sentence loses its meaning.
 _CLAUSE_BREAK_RE = re.compile(r"[,;、，；][\s　]+")
-_CLAUSE_SPLIT_MIN_CHARS = 80
+_CLAUSE_SPLIT_MIN_CHARS = 200
 
 _RETRY_WHOLE_CHAR_LIMIT = 60
 
@@ -129,8 +130,8 @@ def _should_skip_translation(src: str) -> bool:
 
 
 def _lower(s: str, lang: str) -> str:
-    """Turkish has two letters: I/ı and İ/i"""
-    if lang == "tr":
+    """Turkish has two letters: I/ı and İ/i. It has no Q, W and X"""
+    if lang == "tr" and not re.search("[QWX]", s):
         s = s.replace("I", "ı").replace("İ", "i")
     return s.lower()
 
@@ -614,7 +615,7 @@ class CT2TranslateProvider(TranslationProvider):
                 lid_cands.append(sorted(m))
             resp = self._send_command({
                 "cmd": "lid",
-                "texts": [lm["body"] for lm in pending],
+                "texts": [lm["orig"].lower() if lm["caps"] else lm["body"] for lm in pending],
                 "candidates": lid_cands,
             })
             langs = resp.get("langs") if resp.get("ok") else None
@@ -633,7 +634,9 @@ class CT2TranslateProvider(TranslationProvider):
                 else:
                     lm["kind"] = "translate"
                     lm["tag"] = NLLB_LANG_MAP.get(code) or src_nllb
-                    lm["frags"] = _build_frags(lm["body"], lm["caps"], source_lang)
+                    if lm["caps"] and code != source_lang:
+                        lm["body"] = lm["orig"].lower()
+                    lm["frags"] = _build_frags(lm["body"], lm["caps"], code)
 
         # Dedupe identical fragments (repeated UI strings, names, HP/Lv labels)
         unique_fragments = []
