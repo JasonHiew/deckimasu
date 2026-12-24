@@ -15,6 +15,10 @@ import sys
 # trained on sentences; long OCR paragraphs drift)
 _SENTENCE_END = re.compile(r"(?<=[。！？!?])")
 
+# A line of a conversation log: 主人公「おはよう」. Joined to the line before, the
+# model leaves one of them out
+_LOG_LINE = re.compile(r"[^「『」』。]{0,12}[「『]")
+
 
 def prepare(text):
     """OCR boxes keep the game's line breaks. Japanese has no spaces between
@@ -22,10 +26,13 @@ def prepare(text):
     ("New Game", "HP 100") need one; returns the sentences to translate."""
     joined = ""
     for line in (l.strip() for l in text.splitlines()):
-        if joined and line and joined[-1].isascii() and line[0].isascii():
+        if joined and joined[-1] in "」』" and _LOG_LINE.match(line):
+            joined += "\n"
+        elif joined and line and joined[-1].isascii() and line[0].isascii():
             joined += " "
         joined += line
-    return [s for s in (p.strip() for p in _SENTENCE_END.split(joined)) if s]
+    return [s for s in (p.strip() for l in joined.split("\n")
+                        for p in _SENTENCE_END.split(l)) if s]
 
 
 class QuickMT:
