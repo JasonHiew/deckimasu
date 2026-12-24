@@ -149,13 +149,15 @@ class FreeTranslateProvider(TranslationProvider):
             return None
 
         except requests.exceptions.ConnectionError as e:
-            logger.error(f"Free Translate connection error: {e}")
+            # Not the exception text: its URL holds the caption being translated,
+            # which must stay out of the log in incognito
+            logger.error(f"Free Translate connection error: {type(e).__name__}")
             raise NetworkError("No internet connection") from e
         except requests.exceptions.Timeout as e:
-            logger.error(f"Free Translate timeout error: {e}")
+            logger.error(f"Free Translate timeout error: {type(e).__name__}")
             raise NetworkError("Connection timed out") from e
         except Exception as e:
-            logger.error(f"Translation error: {e}")
+            logger.error(f"Translation error: {type(e).__name__}")
             return None
 
     async def translate(self, text: str, source_lang: str, target_lang: str) -> str:

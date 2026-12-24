@@ -107,7 +107,8 @@ const ApiKeyModal: VFC<{
                 <TextField
                     label="API Key"
                     value={apiKey}
-                    bIsPassword={true}
+                    // Steam's text field ignores bIsPassword but passes the type on
+                    {...{ type: "password" }}
                     bShowClearAction={true}
                     onChange={(e) => setApiKey(e.target.value)}
                 />

@@ -605,9 +605,8 @@ class CT2TranslateProvider(TranslationProvider):
             for i, tc in enumerate(token_counts):
                 # Output pinned at the decoding cap means the tail was cut off
                 if tc.get("output", 0) >= min(32 + 3 * tc.get("input", 0), 256):
-                    logger.warning(
-                        f"  CT2 possible truncation on fragment {i}: {unique_fragments[i][:80]}"
-                    )
+                    # The text itself is only in the debug lines, which incognito drops
+                    logger.warning(f"  CT2 possible truncation on fragment {i}")
         else:
             unique_translations = []
             fallback_flags = []
