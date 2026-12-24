@@ -265,6 +265,7 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
     const [result, setResult] = useState<LookupResult | null>(null);
     const [loading, setLoading] = useState(false);
     const [installStatus, setInstallStatus] = useState<DictionaryJobStatus | null>(null);
+    const [installError, setInstallError] = useState<string | null>(null);
     // Placement on the overlay: starts away from the tapped box, can be swapped;
     // the size preset is remembered between popups
     const [popupSide, setPopupSide] = useState<'left' | 'right'>(side);
@@ -295,6 +296,8 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
     const [controllerActive, setControllerActive] = useState(showControllerHints);
     const entryRefs = useRef<(HTMLDivElement | null)[]>([]);
     const wordTrail = useRef<number[]>([]);
+    // ▶ presses made before the lookup that says where the word ends returned
+    const pendingRight = useRef(0);
     const lastScanOffset = useRef(initialOffset);
 
     const current = history[history.length - 1];
@@ -334,6 +337,7 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
         if (!installStatus) return;
         if (!installStatus.busy && installStatus.queued === 0) {
             setInstallStatus(null);
+            setInstallError(installStatus.lastError);
             runLookup(current);
             return;
         }
@@ -382,7 +386,7 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
                     'bookmark_add', entry.term, entry.reading,
                     // The sentence it came from, so the bookmark reopens in context
                     current.kind === 'scan' ? text : '',
-                    current.kind === 'scan' && result ? result.matchStart : 0);
+                    current.kind === 'scan' ? (resultIsCurrent ? result!.matchStart : current.offset) : 0);
             if (!res?.success) {
                 logger.error('Dictionary', `Bookmark failed: ${res?.message}`);
                 return;
@@ -400,6 +404,8 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
 
     const installRecommended = async () => {
         try {
+            setInstallError(null);
+            await call<[], any>('dictionary_clear_message');
             await call<[], any>('dictionary_install_recommended');
             setInstallStatus(await call<[], DictionaryJobStatus>('dictionary_get_status'));
         } catch (e) {
@@ -436,6 +442,7 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
     const navRef = useRef<(button: NavButton) => void>(() => {});
     navRef.current = (button: NavButton) => {
         setControllerActive(true);
+        if (button !== 'right') pendingRight.current = 0;
         const base = current.kind === 'scan' ? current.offset : lastScanOffset.current;
         switch (button) {
             // L1/R1 move one character, the D-pad / sticks move one word
@@ -449,9 +456,14 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
                 break;
             }
             case 'right': {
+                // Where this word ends is not known yet: jump once the lookup is back
+                if (current.kind === 'scan' && !resultIsCurrent) {
+                    pendingRight.current++;
+                    break;
+                }
                 // Jump past the highlighted word
-                const end = current.kind === 'scan' && result && result.matchEnd > result.matchStart
-                    ? result.matchEnd : base + 1;
+                const end = resultIsCurrent && result!.matchEnd > result!.matchStart
+                    ? result!.matchEnd : base + 1;
                 const i = stepFrom(end, 1);
                 if (i !== null) {
                     wordTrail.current.push(base);
@@ -498,6 +510,13 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
                 break;
         }
     };
+
+    useEffect(() => {
+        if (pendingRight.current > 0 && resultIsCurrent) {
+            pendingRight.current--;
+            navRef.current('right');
+        }
+    }, [result]);
 
     useImperativeHandle(ref, () => ({
         handleNav: (button: NavButton) => navRef.current(button),
@@ -549,7 +568,7 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
                     return (
                         <span
                             key={i}
-                            onClick={() => { wordTrail.current = []; scanAt(i); }}
+                            onClick={() => { wordTrail.current = []; pendingRight.current = 0; scanAt(i); }}
                             style={{
                                 cursor: 'pointer',
                                 borderRadius: highlighted
@@ -616,6 +635,9 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
                                     JMdict, JMnedict, Jiten frequency and Kanjium pitch accents (about 35 MB download, 230 MB on disk).
                                     You can manage them in the plugin's Dictionary tab.
                                 </div>
+                                {installError && (
+                                    <div style={{ color: '#ff8a80', fontSize: '13px', marginBottom: '8px' }}>{installError}</div>
+                                )}
                                 <div style={BUTTON_STYLE} onClick={installRecommended}>Install recommended dictionaries</div>
                             </>
                         )}

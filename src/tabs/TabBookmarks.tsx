@@ -79,7 +79,9 @@ export const TabBookmarks: VFC = () => {
         const now = Date.now();
         if (now - lastOpen.current < 500) return;
         lastOpen.current = now;
-        const inContext = b.context && b.context.includes(b.term);
+        // The sentence often has the word inflected (行きました for 行く), so the
+        // saved position finds it, not a search for the dictionary form
+        const inContext = !!b.context;
         showModal(
             <DictionaryBrowserModal
                 text={inContext ? b.context : b.term}

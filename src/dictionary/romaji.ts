@@ -34,6 +34,9 @@ const COMBOS: Record<string, string> = {
     ふぁ: 'fa', ふぃ: 'fi', ふぇ: 'fe', ふぉ: 'fo', てぃ: 'ti', でぃ: 'di', とぅ: 'tu', どぅ: 'du',
     うぃ: 'wi', うぇ: 'we', うぉ: 'wo', ゔぁ: 'va', ゔぃ: 'vi', ゔぇ: 've', ゔぉ: 'vo',
     つぁ: 'tsa', つぃ: 'tsi', つぇ: 'tse', つぉ: 'tso', いぇ: 'ye',
+    ふゅ: 'fyu', てゅ: 'tyu', でゅ: 'dyu', ゔゅ: 'vyu', すぃ: 'si', ずぃ: 'zi',
+    くぁ: 'kwa', くぃ: 'kwi', くぇ: 'kwe', くぉ: 'kwo', ぐぁ: 'gwa', ぐぃ: 'gwi', ぐぇ: 'gwe', ぐぉ: 'gwo',
+    きぇ: 'kye', にぇ: 'nye', ひぇ: 'hye', みぇ: 'mye', りぇ: 'rye',
 };
 
 const toHiragana = (s: string) =>
