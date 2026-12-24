@@ -62,6 +62,10 @@ _CLAUSE_SPLIT_MIN_CHARS = 80
 
 _RETRY_WHOLE_CHAR_LIMIT = 60
 
+# "2. Laden" came out as "Secondary storage": the number of a list entry, a
+# bullet or the ―― before narration is put back after the translation
+_LEAD_RE = re.compile(r"\d{1,2}(?:[.)]\s+|\.(?=[^\W\d_]))|([・•●―─])\1*\s*")
+
 _SENTENCE_ENDERS = set(".!?。！？।…")
 _TRAILING_ENDERS = ".!?。！？।…"
 
@@ -275,6 +279,15 @@ def _route_line(text: str, src_code: str, tgt_code: str):
                        "on": {c: ("translate", c) for c in langs},
                        "default": ("translate", src_code)}
     return "translate", src_code
+
+
+def _split_lead(line: str):
+    m = _LEAD_RE.match(line)
+    # Not when it is on both sides, like ――10年後――
+    if not m or line.rstrip()[-1] == line[0]:
+        return "", line
+    rest = line[m.end():]
+    return ("", line) if _should_skip_translation(rest) else (m.group(), rest)
 
 
 def _build_frags(body: str, was_caps: bool, lang: str) -> List[dict]:
@@ -568,18 +581,20 @@ class CT2TranslateProvider(TranslationProvider):
                     lines_meta.append({"orig": line, "sep": sep,
                                        "kind": "skip", "frags": []})
                     continue
-                body, was_caps = _normalize_caps(line, source_lang)
+                lead, rest = _split_lead(line)
+                sep_lead = sep + lead
+                body, was_caps = _normalize_caps(rest, source_lang)
                 # Route on the lowercased body: LID misreads ALL-CAPS text
                 kind, route = _route_line(body, source_lang, target_lang)
                 if kind == "passthrough":
-                    lines_meta.append({"orig": line, "sep": sep,
+                    lines_meta.append({"orig": rest, "sep": sep_lead,
                                        "kind": "passthrough", "frags": []})
                 elif kind == "lid":
-                    lines_meta.append({"orig": line, "sep": sep, "kind": "lid",
+                    lines_meta.append({"orig": rest, "sep": sep_lead, "kind": "lid",
                                        "spec": route, "body": body,
                                        "caps": was_caps, "frags": []})
                 else:
-                    lines_meta.append({"orig": line, "sep": sep,
+                    lines_meta.append({"orig": rest, "sep": sep_lead,
                                        "kind": "translate",
                                        "body": body, "caps": was_caps,
                                        "frags": _build_frags(body, was_caps, source_lang),
