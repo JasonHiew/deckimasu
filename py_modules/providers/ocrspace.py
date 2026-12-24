@@ -33,7 +33,7 @@ class OCRSpaceProvider(OCRProvider):
 
     # Language code mapping: our codes -> OCR.space codes
     LANGUAGE_MAP = {
-        'auto': 'eng',  # Default to English for auto (Engine 2 supports auto)
+        'auto': 'auto',  # Engine 2 only; Engine 1 would read everything as English
         'en': 'eng',
         'ja': 'jpn',
         'zh-CN': 'chs',
@@ -65,8 +65,8 @@ class OCRSpaceProvider(OCRProvider):
         'da': 'dan',
     }
 
-    # Languages that benefit from Engine 2 (Asian languages)
-    ASIAN_LANGUAGES = {'ja', 'zh-CN', 'zh-TW', 'ko'}
+    # Read with Engine 2: it is better at Asian languages, and detects the language
+    ENGINE_2_LANGUAGES = {'auto', 'ja', 'zh-CN', 'zh-TW', 'ko'}
 
     SUPPORTED_LANGUAGES = list(LANGUAGE_MAP.keys())
 
@@ -212,9 +212,9 @@ class OCRSpaceProvider(OCRProvider):
     def _get_engine(self, language: str) -> int:
         """
         Select OCR engine based on language.
-        Engine 2 is better for Asian languages.
+        Engine 2 is better for Asian languages and the one that can auto-detect.
         """
-        if language in self.ASIAN_LANGUAGES:
+        if language in self.ENGINE_2_LANGUAGES:
             return 2
         return 1
 
@@ -387,7 +387,7 @@ while True:
             if response.status_code != 200:
                 logger.error(f"OCR.space API error: {response.status_code}")
                 logger.error(f"Response: {response.text[:500]}")
-                return []
+                raise NetworkError(f"OCR.space error ({response.status_code}). Try again later")
 
             result = response.json()
             text_regions = self._parse_response(result)
@@ -412,12 +412,19 @@ while True:
         except requests.exceptions.Timeout as e:
             logger.error(f"OCR.space timeout error: {e}")
             raise NetworkError("Connection timed out") from e
-        except RateLimitError:
-            # Re-raise rate limit errors so they can be handled by the caller
+        except (RateLimitError, NetworkError):
+            # Re-raise so the caller can show them instead of "No text found"
             raise
         except Exception as e:
             logger.error(f"OCR.space error: {e}")
             return []
+
+    @staticmethod
+    def _error_text(result: dict) -> str:
+        message = result.get('ErrorMessage') or result.get('ErrorDetails') or 'Unknown error'
+        if isinstance(message, list):
+            message = " ".join(str(m) for m in message)
+        return str(message).strip().removeprefix('OCR.space: ')[:200]
 
     def _parse_response(self, result: dict) -> List[TextRegion]:
         """Parse OCR.space API response into TextRegion objects."""
@@ -426,19 +433,21 @@ while True:
         try:
             # Check for errors
             if result.get('IsErroredOnProcessing', False):
-                error_msg = result.get('ErrorMessage', ['Unknown error'])
+                error_msg = self._error_text(result)
                 logger.error(f"OCR.space processing error: {error_msg}")
-                return []
+                raise NetworkError(f"OCR.space: {error_msg}")
 
             parsed_results = result.get('ParsedResults', [])
             if not parsed_results:
                 logger.warning("No parsed results from OCR.space")
                 return []
 
+            failure = None
             for parsed_result in parsed_results:
                 exit_code = parsed_result.get('FileParseExitCode', -1)
                 if exit_code != 1:
                     logger.warning(f"OCR.space exit code: {exit_code}")
+                    failure = self._error_text(parsed_result)
                     continue
 
                 # Get text overlay with bounding boxes
@@ -465,6 +474,11 @@ while True:
                             is_dialog=True
                         ))
 
+            if failure and not text_regions:
+                raise NetworkError(f"OCR.space: {failure}")
+
+        except NetworkError:
+            raise
         except Exception as e:
             logger.error(f"Error parsing OCR.space response: {e}")
 
