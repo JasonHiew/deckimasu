@@ -20,6 +20,7 @@ Self-terminates after 10 minutes of inactivity.
 
 import json
 import os
+import re
 import sys
 import time
 
@@ -81,6 +82,12 @@ def _has_oscillatory_repetition(tokens):
     masked = ["0" if any(c.isdigit() for c in t) else t for t in tokens]
     trigrams = [tuple(masked[i:i + 3]) for i in range(len(masked) - 2)]
     return len(set(trigrams)) / len(trigrams) < 0.5
+
+
+def _tidy_spaces(s):
+    """The model sometimes writes "I 'm leaving ." """
+    s = re.sub(r"(?<=\w) (?='(?:m|s|re|ve|ll|d|t)\b(?!'))", "", s)
+    return re.sub(r"(?<=\S)[ ]+(?=[.,](?:\s|$))", "", s)
 
 
 def _norm_for_copy(s):
@@ -276,7 +283,7 @@ def main():
                 # Per-token log-prob normalizes across output lengths
                 per_token = score / max(len(tokens), 1)
                 confidences.append(round(per_token, 3))
-                text = tokenizer.decode(tokens)
+                text = _tidy_spaces(tokenizer.decode(tokens))
 
                 # Hallucination guard
                 fallback = False
