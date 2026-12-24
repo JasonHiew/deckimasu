@@ -102,7 +102,7 @@ def _is_dash_hallucination(src, out):
 _REPLY_RE = re.compile(r"(?<=[.!?…。！？])\s+[" + "".join(_DASH_PREFIXES) + r"]")
 _NEXT_SENTENCE_RE = re.compile(r"(?<=[.!?…。！？])\s+(?=[^\W\d_]|[¿¡])")
 _TITLE_RE = re.compile(
-    r"\b(?:[^\W\d_]{1,2}|Mrs|Mme|Mlle|Dra|Sra|Srta|Prof|Capt|Kapt|Sgt|Gen|Col|Lord|проф|кап)\.$", re.I)
+    r"\b(?:\d+|[^\W\d_]{1,2}|Mrs|Mme|Mlle|Dra|Sra|Srta|Prof|Capt|Kapt|Sgt|Gen|Col|Lord|проф|кап)\.$", re.I)
 _PAUSE_RE = re.compile(r"[,;:、，；：،]|[.!?…。！？]\s*\w")
 
 
