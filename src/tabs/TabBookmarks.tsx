@@ -62,15 +62,19 @@ export const TabBookmarks: VFC = () => {
 
     useEffect(() => { load(); }, [load]);
 
-    const run = async <T,>(method: string, ...args: any[]) => {
+    const run = async <T,>(method: string, ...args: any[]): Promise<boolean> => {
+        let failure: string | null = null;
         try {
             const res = await call<any[], ActionResult<T>>(method, ...args);
-            if (!res?.success) setError(res?.message || `${method} failed`);
+            if (!res?.success) failure = res?.message || `${method} failed`;
         } catch (e) {
             logger.error("Bookmarks", `${method} failed`, e);
-            setError(String(e));
+            failure = String(e);
         }
+        // After loading, which clears the last error
         await load();
+        if (failure) setError(failure);
+        return !failure;
     };
 
     // A tap can fire both onClick and onActivate; open the browser once
@@ -94,8 +98,7 @@ export const TabBookmarks: VFC = () => {
     const addWord = async () => {
         const word = newWord.trim();
         if (!word) return;
-        setNewWord("");
-        await run("bookmark_add", word, "", "", 0);
+        if (await run("bookmark_add", word, "", "", 0)) setNewWord("");
     };
 
     const all = bookmarks || [];
