@@ -828,6 +828,7 @@ export const TranslatedTextOverlay: VFC<{
                         const pad = 4;
                         const gap = 2;
                         const imgWidth = imageDimensions.width || window.innerWidth;
+                        const imgHeight = imageDimensions.height || window.innerHeight;
 
                         // Pre-compute scaled rects for collision detection
                         const scaled = regions.map(region => ({
@@ -952,7 +953,11 @@ export const TranslatedTextOverlay: VFC<{
                                         ...positionStyles,
                                         // Readings of the first line go above the box (right of it for vertical
                                         // text), so the base text stays on the game's
-                                        top: `${scaled[index].top - (vertical ? 0 : rubyRoom)}px`,
+                                        // A translation too tall for its box grows down, or up near the bottom of
+                                        // the screen, where the rest would be cut off
+                                        ...(!showingOriginal && scaled[index].top + scaled[index].height > imgHeight * 0.75
+                                            ? { bottom: `${Math.max(0, imgHeight - scaled[index].top - scaled[index].height)}px` }
+                                            : { top: `${scaled[index].top - (vertical ? 0 : rubyRoom)}px` }),
                                         minWidth: `${scaled[index].width + (vertical ? rubyRoom : 0)}px`,
                                         ...(vertical
                                             ? { left: `${scaled[index].left}px`, right: undefined, transform: undefined, writingMode: 'vertical-rl' as const }
