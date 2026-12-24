@@ -2822,6 +2822,13 @@ class Plugin:
         return await self._dictionary_action(
             "install from URL", lambda: self._dictionary_manager.install_from_url(url))
 
+    async def dictionary_import_folder(self) -> str:
+        """Where the file picker opens. Not every handheld's user is called deck, and
+        Decky's picker shows only an error for a folder that does not exist."""
+        home = os.environ.get("DECKY_USER_HOME") or os.path.expanduser("~")
+        downloads = os.path.join(home, "Downloads")
+        return downloads if os.path.isdir(downloads) else home
+
     async def dictionary_install_file(self, path: str):
         return await self._dictionary_action(
             "install from file", lambda: self._dictionary_manager.install_from_file(path))
