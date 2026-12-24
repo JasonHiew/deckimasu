@@ -43,6 +43,11 @@ _SPLIT_SENTENCES_CHAR_LIMIT = 60
 # 5 chars are rejected so "Mr." and "e.g." don't get split.
 _SENTENCE_END_RE = re.compile(r"[.!?。！？]+[\s　]+")
 
+# Japanese and Chinese have no space after a sentence. Given several at once,
+# NLLB often leaves out the last one. Not before a closing quote, as in 「誰だ！」と
+_CJK_SENTENCE_END_RE = re.compile(
+    r"(?:[。！？]|(?<=[\u3040-\u30ff\u3400-\u9fff])[!?])[。！？!?]*(?![。！？!?」』）)”\"'…\s])")
+
 # Comma/semicolon fallback for long prose without periods. Only runs when
 # a sentence is still above _CLAUSE_SPLIT_MIN_CHARS after the first pass.
 _CLAUSE_BREAK_RE = re.compile(r"[,;、，；][\s　]+")
@@ -241,7 +246,7 @@ def _route_line(text: str, src_code: str, tgt_code: str):
 
 def _build_frags(body: str, was_caps: bool) -> List[dict]:
     fragments = [body]
-    if len(body) >= _SPLIT_SENTENCES_CHAR_LIMIT:
+    if len(body) >= _SPLIT_SENTENCES_CHAR_LIMIT or _CJK_SENTENCE_END_RE.search(body):
         split = _split_sentences(body)
         if len(split) > 1:
             fragments = split
@@ -261,8 +266,8 @@ def _split_sentences(text: str) -> List[str]:
         return []
     sentences = []
     start = 0
-    for match in _SENTENCE_END_RE.finditer(text):
-        end = match.end()
+    ends = {m.end() for regex in (_SENTENCE_END_RE, _CJK_SENTENCE_END_RE) for m in regex.finditer(text)}
+    for end in sorted(ends):
         candidate = text[start:end].rstrip()
         # Drop tiny pieces so "Mr." and "e.g." don't split.
         if len(candidate) < 5:
