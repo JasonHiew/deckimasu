@@ -1492,7 +1492,7 @@ class Plugin:
     _google_vision_api_key: str = ""
     _google_translate_api_key: str = ""
     _gemini_api_key: str = ""
-    _gemini_model: str = "gemini-2.5-flash"
+    _gemini_model: str = "gemini-3.5-flash-lite"
 
     _has_pngenc = None
     _fallback_dims = None
@@ -3449,7 +3449,14 @@ class Plugin:
             gemini_api_key = load_api_key("gemini_api_key")
             if gemini_api_key:
                 self._gemini_api_key = gemini_api_key
-            self._gemini_model = self._settings.get_setting("gemini_model", "gemini-2.5-flash")
+            saved_model = self._settings.get_setting("gemini_model", "gemini-3.5-flash-lite")
+            # Google answers 2.5 Flash with 3.5 Flash Lite since December 2026, the
+            # preview is shut down, and there never was a "gemini-3-flash"
+            self._gemini_model = {
+                "gemini-2.5-flash": "gemini-3.5-flash-lite",
+                "gemini-3-flash": "gemini-3-flash-preview",
+                "gemini-3.1-flash-lite-preview": "gemini-3.1-flash-lite",
+            }.get(saved_model, saved_model)
 
             saved_ocr_provider = self._settings.get_setting("ocr_provider")
             if saved_ocr_provider is not None:

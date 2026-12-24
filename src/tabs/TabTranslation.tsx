@@ -353,11 +353,11 @@ const CacheEntriesModal: VFC<{ closeModal?: () => void; onCleared?: () => void }
 };
 
 const knownGeminiModels: DropdownItem[] = [
-    { label: <span>2.5 Flash</span>, data: "gemini-2.5-flash" },
+    { label: <span>3.5 Flash Lite</span>, data: "gemini-3.5-flash-lite" },
+    { label: <span>3.6 Flash</span>, data: "gemini-3.6-flash" },
+    { label: <span>3.8 Flash</span>, data: "gemini-3.8-flash" },
     { label: <span>2.5 Flash Lite</span>, data: "gemini-2.5-flash-lite" },
     { label: <span>3 Flash (Preview)</span>, data: "gemini-3-flash-preview" },
-    { label: <span>3 Flash</span>, data: "gemini-3-flash" },
-    { label: <span>3.1 Flash Lite (Preview)</span>, data: "gemini-3.1-flash-lite-preview" },
     { label: <span>3.1 Flash Lite</span>, data: "gemini-3.1-flash-lite" },
 ];
 

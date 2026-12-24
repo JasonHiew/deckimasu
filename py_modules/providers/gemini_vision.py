@@ -23,7 +23,7 @@ from .base import (
 logger = logging.getLogger(__name__)
 
 GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 REQUEST_TIMEOUT = 30
 
 # Language code to natural name for the prompt
@@ -41,6 +41,16 @@ LANG_NAMES = {
     "da": "Danish", "no": "Norwegian", "cs": "Czech",
     "hu": "Hungarian", "he": "Hebrew", "hr": "Croatian",
 }
+
+
+def _generation_options(model: str) -> dict:
+    """Settings that keep the model from thinking, or as little as it allows.
+    Gemini 3 takes a level instead of a token budget, and no temperature."""
+    if model.startswith("gemini-2.5-flash-lite"):
+        return {"temperature": 0.1, "thinkingConfig": {"thinkingBudget": 0}}
+    # 3.8 Flash refuses "minimal"
+    has_minimal = re.match(r"gemini-(3|3\.[1-6]|2\.5)-flash", model)
+    return {"thinkingConfig": {"thinkingLevel": "minimal" if has_minimal else "low"}}
 
 
 def _get_png_dimensions(data: bytes) -> tuple:
@@ -220,11 +230,8 @@ class GeminiVisionProvider(OCRProvider):
                 ]
             }],
             "generationConfig": {
-                "temperature": 0.1,
+                **_generation_options(self._model),
                 "maxOutputTokens": 32768,
-                "thinkingConfig": {
-                    "thinkingBudget": 0,
-                },
                 "responseMimeType": "application/json",
                 "responseSchema": {
                     "type": "ARRAY",
@@ -270,6 +277,11 @@ class GeminiVisionProvider(OCRProvider):
             raise NetworkError(f"Gemini API error (400): {error_msg}")
         elif response.status_code == 401 or response.status_code == 403:
             raise ApiKeyError("Invalid or unauthorized Gemini API key")
+        elif response.status_code == 404:
+            raise NetworkError(
+                f"{self._model} is not available for this API key.\n"
+                "Pick another Gemini model in the Translation tab"
+            )
         elif response.status_code == 429:
             raise RateLimitError("Gemini API rate limit exceeded. Free tier: 15 req/min, 1000 req/day")
         elif response.status_code != 200:
