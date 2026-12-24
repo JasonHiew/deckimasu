@@ -45,6 +45,7 @@ interface TrackedLabel {
     region: TranslatedRegion;
     text: string;    // squashed source text
     missing: number; // passes in a row without a matching box
+    partial: number; // passes in a row where the boxes hold only a small part of it
 }
 
 /**
@@ -54,7 +55,8 @@ interface TrackedLabel {
  * overlaps a label and holds the same text (or a piece of it) keeps the old
  * label where it is; longer text in the same place (a line still being typed
  * out) or different text replaces it at once; a label is dropped only after
- * three passes without a match.
+ * three passes without a match. When only a small part of the text is left
+ * twice in a row, it is a new, shorter line (はい。 after はい、わかりました。).
  */
 export class LiveTracker {
     private labels: TrackedLabel[] = [];
@@ -66,6 +68,7 @@ export class LiveTracker {
     /** Boxes that need a (new) translation; call apply() with them translated. */
     update(regions: TextRegion[]): TextRegion[] {
         const matched = new Set<TrackedLabel>();
+        const pieces = new Map<TrackedLabel, { region: TextRegion; text: string }[]>();
         const unmatched: { region: TextRegion; text: string }[] = [];
         // Pass 1: boxes holding a label's text, or a piece of it (re-split
         // lines, a misread character), keep that label
@@ -79,10 +82,21 @@ export class LiveTracker {
             if (label) {
                 matched.add(label);
                 label.missing = 0;
+                pieces.set(label, [...(pieces.get(label) ?? []), { region, text }]);
             } else {
                 unmatched.push({ region, text });
             }
         }
+        const outdated = new Set<TrackedLabel>();
+        pieces.forEach((boxes, label) => {
+            const seen = boxes.reduce((n, box) => n + box.text.length, 0);
+            label.partial = seen < label.text.length * 0.6 ? label.partial + 1 : 0;
+            if (label.partial < 2) return;
+            outdated.add(label);
+            matched.delete(label);
+            unmatched.push(...boxes);
+        });
+        this.labels = this.labels.filter(l => !outdated.has(l));
         // Pass 2: other boxes. Over a label that is still there, only a longer
         // version of its text (a line still being typed out) replaces it;
         // anything else there is OCR grouping the same text differently.
@@ -108,7 +122,7 @@ export class LiveTracker {
 
     apply(translated: TranslatedRegion[]): void {
         for (const region of translated) {
-            this.labels.push({ region, text: squash(region.text), missing: 0 });
+            this.labels.push({ region, text: squash(region.text), missing: 0, partial: 0 });
         }
     }
 

@@ -43,6 +43,8 @@ export class GameTranslatorLogic {
     private liveBusy: Promise<void> | null = null;
     private liveBackoffUntil = 0;
     private liveTracker = new LiveTracker();
+    // Goes up when the labels are thrown away, so a pass still running then is dropped
+    private liveEpoch = 0;
     private static readonly LIVE_INTERVAL_MS = 3000;
 
     // Provider settings for upfront validation
@@ -322,6 +324,7 @@ export class GameTranslatorLogic {
     }
 
     private resetLive(): void {
+        this.liveEpoch++;
         this.liveTracker.reset();
         this.liveState.clear();
     }
@@ -366,6 +369,7 @@ export class GameTranslatorLogic {
         // must not hold up the translate button
         this.liveBusy = null;
         const runId = this.currentRunId;
+        const epoch = this.liveEpoch;
         let translated = fresh.length ? await this.textTranslator.translateText(fresh) : [];
         // Failed boxes are left out so a later pass retries them; when the
         // service is refusing requests, pause the loop for a minute
@@ -377,7 +381,7 @@ export class GameTranslatorLogic {
             translated = translated.filter(r => r.translatedText.trim().toLowerCase() !== r.text.trim().toLowerCase());
         }
         // The overlay was open in the meantime: these labels are from before it
-        if (runId !== this.currentRunId) return;
+        if (runId !== this.currentRunId || epoch !== this.liveEpoch) return;
         if (this.isProcessing || this.imageState.isVisible() || !this.liveEnabled) return;
         this.liveTracker.apply(translated);
         this.liveState.set(this.liveTracker.regions, shot.width, shot.height);
@@ -576,7 +580,9 @@ export class GameTranslatorLogic {
     }
 
     setInputLanguage = (language: string): void => {
+        const changed = language !== this.textTranslator.getInputLanguage();
         this.textTranslator.setInputLanguage(language);
+        if (changed) this.resetLive();
     }
 
     getInputLanguage = (): string => {
@@ -584,7 +590,10 @@ export class GameTranslatorLogic {
     }
 
     setTargetLanguage = (language: string): void => {
+        const changed = language !== this.textTranslator.getTargetLanguage();
         this.textTranslator.setTargetLanguage(language);
+        // Live labels of text that is still there would stay in the old language
+        if (changed) this.resetLive();
     }
 
     getTargetLanguage = (): string => {
