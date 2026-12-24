@@ -122,6 +122,30 @@ function isVerticalColumn(region: TextRegion): boolean {
         && /[\u3040-\u30ff\u3400-\u9fff]/.test(region.text);
 }
 
+const KANJI = /[\u3400-\u9fff\uf900-\ufaff]|[\ud840-\ud88d][\udc00-\udfff]/;
+
+// Whether a box is the reading (furigana) a game prints over the kanji of another:
+// kana only, much smaller, and right on top of a kanji (or right of it, in a column)
+function isReadingOf(reading: TextRegion, base: TextRegion): boolean {
+    if (!/^[\u3041-\u3096\u30a1-\u30fc]+$/.test(reading.text) || !KANJI.test(base.text)) return false;
+    const vertical = isVerticalColumn(base);
+    // Along the line, and across it with the reading's side first
+    const span = ({ left, top, right, bottom }: TextRegion["rect"]) => vertical
+        ? { from: top, to: bottom, near: -right, far: -left }
+        : { from: left, to: right, near: top, far: bottom };
+    const r = span(reading.rect);
+    const b = span(base.rect);
+    const chars = Array.from(base.text);
+    const em = (b.to - b.from) / chars.length;
+    const thickness = b.far - b.near;
+    // The margin around a box makes a reading of one or two kana look wide
+    if ((r.to - r.from) / reading.text.length > em || r.far - r.near > 0.65 * thickness) return false;
+    if (r.far < b.near - 0.2 * thickness || r.far > b.near + 0.45 * thickness) return false;
+    const first = Math.floor((r.from - b.from) / em) - 1;
+    const last = Math.ceil((r.to - b.from) / em) + 1;
+    return last > 0 && KANJI.test(chars.slice(Math.max(0, first), last).join(""));
+}
+
 export class TextRecognizer {
     private confidenceThreshold: number = 0.6;
     private groupingPower: number = 0.25;
@@ -626,6 +650,10 @@ export class TextRecognizer {
 
     applyAutoGlue(regions: TextRegion[]): TextRegion[] {
         if (!regions || regions.length <= 1) return regions;
+
+        // Readings printed over kanji are not text of their own: they would end up in the
+        // middle of the sentence that is translated, or as labels over it
+        regions = regions.filter(r => !regions.some(base => base !== r && isReadingOf(r, base)));
 
         logger.debug('TextRecognizer', `Auto-glue: Processing ${regions.length} regions`);
 
