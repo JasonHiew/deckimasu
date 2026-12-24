@@ -3388,6 +3388,7 @@ class Plugin:
 
             # Initialize provider manager
             self._provider_manager = ProviderManager()
+            self._provider_manager.set_gemini_model(self._gemini_model)
             self._provider_manager.configure(
                 use_free_providers=self._use_free_providers,
                 google_api_key=google_api_key,
