@@ -658,6 +658,12 @@ class HidrawButtonMonitor:
         self.initialized = False
         self.device_path = None
         self.device_pid = None
+        # Whatever was held when the controller went away is not held any more
+        with self.lock:
+            self.current_buttons = set()
+        self.last_buttons_l = 0
+        self.last_buttons_h = 0
+        self.sticks = (StickDirections("LSTICK"), StickDirections("RSTICK"))
 
     def _process_packet(self, data):
         """Parse HID packet and generate button events."""
@@ -867,6 +873,9 @@ class TritonHidrawMonitor:
                 pass
         self.device_fds = []
         self.device_paths = []
+        with self.lock:
+            self.current_buttons = set()
+        self.last_buttons = 0
 
     def _monitor_loop(self):
         logger.info("TritonHidrawMonitor loop started")
@@ -1124,6 +1133,7 @@ class EvdevGamepadMonitor:
             self.device_paths.clear()
             self._rejected_paths.clear()
             self.current_buttons.clear()
+        self.stick_state.clear()
 
         logger.info("EvdevGamepadMonitor stopped")
 
@@ -1234,6 +1244,9 @@ class EvdevGamepadMonitor:
         with self.lock:
             dev = self.devices.pop(fd, None)
             if dev:
+                # No release events come from a gamepad that was switched off with
+                # a button held, such as Guide
+                self.current_buttons.clear()
                 self.device_paths.discard(dev.path)
                 self._rejected_paths.discard(dev.path)
                 try:
@@ -1250,8 +1263,10 @@ class EvdevGamepadMonitor:
                 except OSError:
                     stale.append(fd)
             for fd in stale:
+                self.stick_state.pop(fd, None)
                 dev = self.devices.pop(fd, None)
                 if dev:
+                    self.current_buttons.clear()
                     self.device_paths.discard(dev.path)
                     self._rejected_paths.discard(dev.path)
                     logger.info(f"EvdevGamepadMonitor: removed stale device '{dev.name}'")
