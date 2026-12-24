@@ -79,7 +79,8 @@ export class TextTranslator {
                     // Return original text on error
                     return textRegions.map(region => ({
                         ...region,
-                        translatedText: region.text
+                        translatedText: region.text,
+                        translationFailed: true
                     }));
                 }
 
@@ -91,7 +92,8 @@ export class TextTranslator {
             // If translation fails, at least return the original text
             return textRegions.map(region => ({
                 ...region,
-                translatedText: region.text
+                translatedText: region.text,
+                translationFailed: true
             }));
         } catch (error) {
             // Re-throw known errors to be handled by caller
@@ -102,7 +104,8 @@ export class TextTranslator {
             // Return the original text if translation fails
             return textRegions.map(region => ({
                 ...region,
-                translatedText: region.text
+                translatedText: region.text,
+                translationFailed: true
             }));
         }
     }

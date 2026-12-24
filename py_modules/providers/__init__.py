@@ -479,7 +479,7 @@ class ProviderManager:
             return await provider.translate_batch(texts, source_lang, target_lang)
 
         logger.warning("No translation provider available")
-        return texts  # Return original texts as fallback
+        return [None] * len(texts)  # None = not translated; the caller shows the original
 
     def get_provider_status(self) -> dict:
         """

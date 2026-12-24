@@ -388,18 +388,22 @@ class CT2TranslateProvider(TranslationProvider):
                     [self._worker_process.stdout], [], [], timeout
                 )
                 if not ready:
+                    # Its late reply would be read as the answer to the next
+                    # command, and every translation after it would be off by one
+                    self._kill_worker_unlocked()
                     return {"ok": False, "error": "Worker timed out"}
 
                 response_line = self._worker_process.stdout.readline()
                 if not response_line:
+                    self._kill_worker_unlocked()
                     return {"ok": False, "error": "Worker closed unexpectedly"}
 
                 return json.loads(response_line.decode('utf-8'))
             except BrokenPipeError:
-                self._worker_process = None
-                self._loaded_model_dir = None
+                self._kill_worker_unlocked()
                 return {"ok": False, "error": "Worker crashed"}
             except Exception as e:
+                self._kill_worker_unlocked()
                 return {"ok": False, "error": str(e)}
 
     def _load_model(self) -> dict:
@@ -433,7 +437,7 @@ class CT2TranslateProvider(TranslationProvider):
 
     async def translate(self, text: str, source_lang: str, target_lang: str) -> str:
         results = await self.translate_batch([text], source_lang, target_lang)
-        return results[0] if results else text
+        return results[0] if results and results[0] is not None else text
 
     async def translate_batch(
         self, texts: List[str], source_lang: str, target_lang: str
@@ -445,19 +449,20 @@ class CT2TranslateProvider(TranslationProvider):
 
     def _translate_batch_sync(
         self, texts: List[str], source_lang: str, target_lang: str
-    ) -> List[str]:
+    ) -> List[Optional[str]]:
+        """None marks a text that could not be translated because the engine failed."""
         if not texts:
             return []
 
         if source_lang == "auto":
             logger.error("CT2 translation does not support auto-detect")
-            return texts
+            return [None] * len(texts)
 
         src_nllb = self._model_manager.get_nllb_lang_code(source_lang)
         tgt_nllb = self._model_manager.get_nllb_lang_code(target_lang)
         if not src_nllb or not tgt_nllb:
             logger.error(f"Unsupported language: {source_lang} or {target_lang}")
-            return texts
+            return [None] * len(texts)
 
         if not self._model_manager.is_model_downloaded():
             from .base import NetworkError
@@ -465,7 +470,7 @@ class CT2TranslateProvider(TranslationProvider):
 
         if not self._ensure_worker():
             logger.error("Could not start CT2 translation worker")
-            return texts
+            return [None] * len(texts)
 
         load_result = self._load_model()
         if not load_result.get("ok"):
@@ -473,10 +478,10 @@ class CT2TranslateProvider(TranslationProvider):
             logger.error(f"Failed to load NLLB model: {error}")
             self._kill_worker()
             if not self._ensure_worker():
-                return texts
+                return [None] * len(texts)
             load_result = self._load_model()
             if not load_result.get("ok"):
-                return texts
+                return [None] * len(texts)
 
         slots = []
         lines_meta = []
@@ -584,7 +589,7 @@ class CT2TranslateProvider(TranslationProvider):
             })
             if not result.get("ok"):
                 logger.error(f"Translation failed: {result.get('error')}")
-                return texts
+                return [None] * len(texts)
 
             unique_translations = result.get("translations")
             if not isinstance(unique_translations, list) or len(unique_translations) != len(unique_fragments):
@@ -592,7 +597,7 @@ class CT2TranslateProvider(TranslationProvider):
                     f"Worker returned malformed response: expected {len(unique_fragments)} "
                     f"translations, got {len(unique_translations) if isinstance(unique_translations, list) else type(unique_translations).__name__}"
                 )
-                return texts
+                return [None] * len(texts)
             fallback_flags = result.get("fallbacks")
             if not isinstance(fallback_flags, list) or len(fallback_flags) != len(unique_fragments):
                 fallback_flags = [False] * len(unique_fragments)
@@ -657,14 +662,17 @@ class CT2TranslateProvider(TranslationProvider):
 
     def _kill_worker(self):
         with self._worker_lock:
-            if self._worker_process:
-                try:
-                    self._worker_process.kill()
-                    self._worker_process.wait(timeout=5)
-                except Exception:
-                    pass
-                self._worker_process = None
-                self._loaded_model_dir = None
+            self._kill_worker_unlocked()
+
+    def _kill_worker_unlocked(self):
+        if self._worker_process:
+            try:
+                self._worker_process.kill()
+                self._worker_process.wait(timeout=5)
+            except Exception:
+                pass
+        self._worker_process = None
+        self._loaded_model_dir = None
 
     def set_persistent_mode(self, enabled: bool) -> None:
         enabled = bool(enabled)

@@ -2629,7 +2629,10 @@ class Plugin:
                         and self._ocr_provider == "gemini_vision"):
                     pairs = [(r["text"], r["translatedText"]) for r in text_regions]
                     if any(normalize(s) != normalize(t) for s, t in pairs):
-                        await self._cache_put(pairs, input_lang, target_lang, "gemini_vision")
+                        try:
+                            await self._cache_put(pairs, input_lang, target_lang, "gemini_vision")
+                        except Exception as e:
+                            logger.warning(f"Could not save translations to the cache: {e}")
                 return text_regions
 
             # quickmt only does Japanese -> English
@@ -2659,7 +2662,10 @@ class Plugin:
 
             cached = {}
             if cache_on and texts_to_translate:
-                cached = await self._cache_get(texts_to_translate, input_lang, target_lang, provider_tier)
+                try:
+                    cached = await self._cache_get(texts_to_translate, input_lang, target_lang, provider_tier)
+                except Exception as e:
+                    logger.warning(f"Translation cache read failed, translating everything: {e}")
 
             if cache_on:
                 to_request, seen = [], set()
@@ -2682,7 +2688,11 @@ class Plugin:
             # Failed items come back as None
             translated = [(s, t) for s, t in zip(to_request, requested) if t is not None]
             if cache_on and any(normalize(s) != normalize(t) for s, t in translated):
-                await self._cache_put(translated, input_lang, target_lang, self._translation_provider)
+                # A full disk or damaged cache must not cost the user the translation
+                try:
+                    await self._cache_put(translated, input_lang, target_lang, self._translation_provider)
+                except Exception as e:
+                    logger.warning(f"Could not save translations to the cache: {e}")
 
             # A failed item shows its original text, flagged so the frontend does not
             # mistake it for an identical translation and hide it.
