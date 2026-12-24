@@ -925,6 +925,7 @@ export const TranslatedTextOverlay: VFC<{
                                         openLookup(index, e.clientX, e.clientY);
                                     }}
                                     title="Look up in dictionary"
+                                    dir="auto"
                                     style={{
                                         position: "absolute",
                                         display: 'flex',
