@@ -352,10 +352,12 @@ function redistributeText(flat: string, maxLines: number): string {
 
         return lines.join('\n');
     } else {
-        const charsPerLine = Math.ceil(flat.length / maxLines);
+        // Array.from keeps rare kanji and emoji whole, which .length counts as two
+        const chars = Array.from(flat);
+        const charsPerLine = Math.ceil(chars.length / maxLines);
         const lines: string[] = [];
-        for (let i = 0; i < flat.length; i += charsPerLine) {
-            lines.push(flat.slice(i, i + charsPerLine));
+        for (let i = 0; i < chars.length; i += charsPerLine) {
+            lines.push(chars.slice(i, i + charsPerLine).join(''));
         }
         return lines.join('\n');
     }
@@ -451,7 +453,9 @@ function estimateCharOffset(region: TranslatedRegion, x: number, y: number): num
     const width = Math.max(1, right - left);
     const height = Math.max(1, bottom - top);
     const clamp = (v: number, max: number) => Math.max(0, Math.min(max, v));
-    const lines = text.split('\n');
+    // Counted in whole characters, as the popup and the lookup do; .length counts some
+    // rare kanji (𠮟) and emoji as two
+    const lines = text.split('\n').map(l => Array.from(l));
 
     if (isVerticalText(region)) {
         // The first column is the one on the right
