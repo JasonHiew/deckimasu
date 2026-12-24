@@ -70,6 +70,9 @@ def _build_engine(models_dir, min_confidence, box_thresh, unclip_ratio,
     # Initialize RapidOCR with single-threaded ONNX
     params = {
         "Global.text_score": min_confidence,
+        # It turns text it takes for upside down, which games do not have, and is
+        # wrong about short words: けってい was read as 12Cf1, 안녕하세요 not at all
+        "Global.use_cls": False,
         "Det.box_thresh": box_thresh,
         "Det.unclip_ratio": unclip_ratio,
         "Det.engine_type": EngineType.ONNXRUNTIME,
