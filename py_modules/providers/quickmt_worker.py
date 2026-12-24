@@ -98,8 +98,10 @@ class QuickMT:
                     entry.append(" ".join(sentences))
                     continue
                 words = sentences[0].split() if len(sentences) == 1 else []
-                if words and all(w in _YES_NO for w in words):
-                    entry.append("   ".join(_YES_NO[w] for w in words))
+                # ▶はい: with the cursor of a menu
+                answers = [(w[0], w[1:]) if w[0] in "▶►・●■" else ("", w) for w in words]
+                if words and all(w in _YES_NO for _, w in answers):
+                    entry.append("   ".join(cursor + _YES_NO[w] for cursor, w in answers))
                     continue
                 for sentence in sentences:
                     pieces.append(self.src.encode(sentence, out_type=str))

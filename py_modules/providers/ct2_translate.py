@@ -297,7 +297,10 @@ def _route_line(text: str, src_code: str, tgt_code: str):
 
 def _translate_yes_no(line: str, source_lang: str, target_lang: str) -> Optional[str]:
     """はい, or はい　いいえ. Alone, NLLB makes "Yes, I did" of it, which is rejected."""
-    words = _ANSWER_BREAK_RE.split(line.strip())
+    line = line.strip()
+    # The cursor of a menu: ▶はい
+    body = line.lstrip("▶►・●■ ")
+    words = _ANSWER_BREAK_RE.split(body)
     answers = [_lower(w, source_lang) for w in _YES_NO.get(source_lang, ())]
     out = []
     for i, word in enumerate(words):
@@ -310,7 +313,7 @@ def _translate_yes_no(line: str, source_lang: str, target_lang: str) -> Optional
             return None
         answer = _YES_NO[target_lang][answers.index(key)]
         out.append(_upper(answer, target_lang) if word.isupper() and len(word) > 1 else answer)
-    return "".join(out)
+    return line[:len(line) - len(body)] + "".join(out)
 
 
 def _split_lead(line: str):
