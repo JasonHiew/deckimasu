@@ -737,7 +737,9 @@ export class TextRecognizer {
 
             // Very short non-words (Latin only -- CJK carries more meaning per character)
             const hasNonLatinLetter = /[^\x00-\x7F]/.test(text) && /\p{L}/u.test(text);
-            if (text.length <= 3 && !hasNonLatinLetter && !/^(OK|GO|NO|YES|ON|OFF|NEW|ADD|ALL|BUY|THE|AND|FOR|TO|IN|IS|IT|BE|BY)$/i.test(text)) {
+            // "Yes" and "no" in the other languages: the answers of a dialog
+            const isYesOrNo = /^(OUI|NON|JA|NEE|NEI|NEJ|SI|SIM|TAK|NIE|DA|NU|NE|ANO|NEM|EI|YA)[.!?]?$/i.test(text);
+            if (text.length <= 3 && !hasNonLatinLetter && !isYesOrNo && !/^(OK|GO|NO|YES|ON|OFF|NEW|ADD|ALL|BUY|THE|AND|FOR|TO|IN|IS|IT|BE|BY)$/i.test(text)) {
                 return false;
             }
 
