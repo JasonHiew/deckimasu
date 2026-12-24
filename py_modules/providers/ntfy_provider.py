@@ -47,7 +47,8 @@ class NtfyProvider:
                 timeout=REQUEST_TIMEOUT,
             )
         except requests.exceptions.ConnectionError as e:
-            raise NetworkError(f"Cannot reach ntfy server: {e}") from e
+            # Not the exception text: it holds the topic, which works as a password
+            raise NetworkError("Cannot reach ntfy server") from e
         except requests.exceptions.Timeout as e:
             raise NetworkError("ntfy request timed out") from e
 
@@ -58,4 +59,4 @@ class NtfyProvider:
         elif response.status_code != 200:
             raise NetworkError(f"ntfy error ({response.status_code}): {response.text[:200]}")
 
-        logger.info(f"ntfy notification sent to {self._topic}")
+        logger.info("ntfy notification sent")

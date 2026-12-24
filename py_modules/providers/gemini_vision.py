@@ -252,7 +252,10 @@ class GeminiVisionProvider(OCRProvider):
                 headers={"Content-Type": "application/json"}
             )
         except requests.ConnectionError as e:
-            raise NetworkError(f"Cannot reach Gemini API: {e}")
+            # The exception text holds the full URL, API key included, and this
+            # message is shown on the overlay
+            logger.error(f"Gemini connection error: {type(e).__name__}")
+            raise NetworkError("Cannot reach Gemini API. Check the internet connection.") from e
         except requests.Timeout:
             raise NetworkError("Gemini API request timed out")
 
@@ -404,8 +407,11 @@ class GeminiVisionProvider(OCRProvider):
                 if resp.status_code == 200:
                     return True, ""
                 return False, classify_google_error(resp.status_code, resp.text)
+            except (requests.ConnectionError, requests.Timeout):
+                return False, "Network unreachable"
             except Exception as e:
-                return False, str(e)
+                # str(e) can hold the URL, API key included
+                return False, f"Check failed: {type(e).__name__}"
 
         return await asyncio.to_thread(_check)
 
