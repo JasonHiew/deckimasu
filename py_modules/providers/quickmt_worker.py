@@ -21,16 +21,26 @@ _LIST_ENTRY = re.compile(r"[・•●▶►◆■□]|\d{1,2}[.．)）](?!\d)")
 _PUNCTUATION = re.compile(r"[。、！？!?…,]")
 # 伝説の / 勇者 and 敵を / 倒せ go on, たたかう / まほう / どうぐ do not
 _GOES_ON = tuple("をにはがのとでへもなたて")
+# So do 村人を助け / るんだ and 勇者よ目覚 / めなさい, but not 薬を買う / やめる
+_PARTICLE = re.compile(r"\w[をがは]")
+_VERB_END = tuple("うくぐすつぬぶむるだ")
 _MENU_LINE_CHARS = 10
 
 
-def _is_new_entry(prev, line, is_prose):
+def _is_cut_sentence(prev, line, text):
+    if _PARTICLE.search(text) and not prev.endswith(_VERB_END):
+        return True
+    return len(prev) >= 5 and "\u4e00" <= prev[-1] <= "\u9fff" and "\u3041" <= line[0] <= "\u3096"
+
+
+def _is_new_entry(prev, line, text):
     if prev[-1] in "」』" and _LOG_LINE.match(line):
         return True
     if _LIST_ENTRY.match(line):
         return True
-    return (not is_prose and 2 <= len(line) <= _MENU_LINE_CHARS
-            and len(prev) <= _MENU_LINE_CHARS and not prev.endswith(_GOES_ON))
+    return (not _PUNCTUATION.search(text) and 2 <= len(line) <= _MENU_LINE_CHARS
+            and len(prev) <= _MENU_LINE_CHARS and not prev.endswith(_GOES_ON)
+            and not _is_cut_sentence(prev, line, text))
 
 
 def prepare(text):
@@ -41,11 +51,10 @@ def prepare(text):
     leaves some of them out."""
     entries = []
     last = ""
-    is_prose = bool(_PUNCTUATION.search(text))
     for line in (l.strip() for l in text.splitlines()):
         if not line:
             continue
-        if not entries or _is_new_entry(last, line, is_prose):
+        if not entries or _is_new_entry(last, line, text):
             entries.append(line)
         else:
             space = " " if last[-1].isascii() and line[0].isascii() else ""
