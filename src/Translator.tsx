@@ -677,6 +677,7 @@ export class GameTranslatorLogic {
     private translationMethodHint(): string {
         const labels: Record<string, string> = {
             ct2: "On-Device",
+            quickmt: "On-Device",
             freegoogle: "Google Translate",
             googlecloud: "Google Cloud",
         };

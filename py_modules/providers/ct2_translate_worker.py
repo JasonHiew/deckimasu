@@ -20,6 +20,7 @@ Self-terminates after 10 minutes of inactivity.
 
 import json
 import os
+import re
 import sys
 import time
 
@@ -32,6 +33,8 @@ IDLE_TIMEOUT = 600  # 10 minutes
 PERSISTENT = os.environ.get("CT2_PERSISTENT") == "1"
 
 _DASH_PREFIXES = ("-", "–", "—", "‐", "−", "‑")
+# Come out as a dash too. Japanese narration often starts with ――
+_DASH_LIKE_PREFIXES = _DASH_PREFIXES + ("―", "─", "・", "•", "●")
 
 _LID_MIN_PROB = 0.9
 
@@ -81,12 +84,39 @@ def _has_oscillatory_repetition(tokens):
     return len(set(trigrams)) / len(trigrams) < 0.5
 
 
+def _tidy_spaces(s):
+    """The model sometimes writes "I 'm leaving ." """
+    s = re.sub(r"(?<=\w) (?='(?:m|s|re|ve|ll|d|t)\b(?!'))", "", s)
+    s = re.sub(r"(?<=\S)[ ]+(?=[.,](?:\s|$))", "", s)
+    return re.sub(r"(?<=[.!?])[ ]+[.!?]$", "", s)  # Who are you? !
+
+
 def _norm_for_copy(s):
     return " ".join(s.split()).casefold()
 
 
 def _is_dash_hallucination(src, out):
-    return out.lstrip().startswith(_DASH_PREFIXES) and not src.lstrip().startswith(_DASH_PREFIXES)
+    return out.lstrip().startswith(_DASH_PREFIXES) and not src.lstrip().startswith(_DASH_LIKE_PREFIXES)
+
+
+_REPLY_RE = re.compile(r"(?<=[.!?…。！？])\s+[" + "".join(_DASH_PREFIXES) + r"]")
+_NEXT_SENTENCE_RE = re.compile(r"(?<=[.!?…。！？])\s+(?=[^\W\d_]|[¿¡])")
+_TITLE_RE = re.compile(
+    r"\b(?:\d+|[^\W\d_]{1,2}|Mrs|Mme|Mlle|Dra|Sra|Srta|Prof|Capt|Kapt|Sgt|Gen|Col|Lord|проф|кап)\.$", re.I)
+_PAUSE_RE = re.compile(r"[,;:、，；：،]|[.!?…。！？]\s*\w")
+
+
+def _drop_invented_reply(src, out, is_short):
+    """The model has read many film subtitles: "How are you?" becomes
+    "- Come stai? - Bene.", with a dash and a made-up reply."""
+    if not any(dash in src for dash in _DASH_LIKE_PREFIXES):
+        out = _REPLY_RE.split(out)[0]
+    # "Wait, who are you?" may well become two sentences
+    if is_short and not _PAUSE_RE.search(src):
+        for m in _NEXT_SENTENCE_RE.finditer(out):
+            if not _TITLE_RE.search(out[:m.start()]):
+                return out[:m.start()]
+    return out
 
 
 def _is_source_copy_with_tail(src, out):
@@ -203,40 +233,23 @@ def main():
                 sp_tokens = tokenizer.encode(t, out_type=str)
                 tokenized.append([src] + sp_tokens + ["</s>"])
 
-            # Adapt decoding strategy based on input length.
-            # Short texts (labels, single words) are out-of-distribution for
-            # NLLB and hallucinate with beam search, so use greedy decoding
-            # with aggressive length penalty to stay close to the source.
+            # The same settings whatever else is on the screen, so that a word is
+            # judged the same way next to a sentence as on its own.
+            # 32+3n leaves room for high-expansion pairs (ja->en etc.); the guards
+            # below own the runaway cases.
             max_input_tokens = max(len(t) - 2 for t in tokenized)  # minus lang + </s>
-
-            if max_input_tokens <= 4:
-                beam = 1
-                length_pen = 0.2
-                no_repeat = 3
-                rep_pen = 1.2  # short path only
-                # EN->JA/KO/ZH/DE can expand >1.5x on 2-4 token inputs
-                max_output = max(int(max_input_tokens * 2) + 2, 5)
-            else:
-                # 1.3B distilled is stable at beam=1, so skip beam search
-                beam = 1
-                no_repeat = 4
-                rep_pen = 1.0
-                length_pen = 1.0
-                # 32+3n leaves room for high-expansion pairs (ja->en etc.);
-                # the guards below own the runaway cases.
-                max_output = 32 + 3 * max_input_tokens
+            max_output = 32 + 3 * max_input_tokens
 
             max_output = min(max_output, 256)
 
             results = translator.translate_batch(
                 tokenized,
                 target_prefix=[[tgt_lang]] * len(texts),
-                beam_size=beam,
+                beam_size=1,  # 1.3B distilled is stable without beam search
                 max_decoding_length=max_output,
                 max_input_length=512,
-                repetition_penalty=rep_pen,
-                length_penalty=length_pen,
-                no_repeat_ngram_size=no_repeat,
+                length_penalty=1.0,
+                no_repeat_ngram_size=4,
                 disable_unk=True,
                 replace_unknowns=True,
                 return_scores=True,
@@ -271,27 +284,38 @@ def main():
                     fallbacks.append(True)
                     continue
                 token_counts.append({"input": input_token_count, "output": len(tokens)})
-                # Per-token log-prob normalizes across output lengths
-                per_token = score / max(len(tokens), 1)
+                # Already the average per token, with length_penalty=1
+                per_token = score
                 confidences.append(round(per_token, 3))
-                text = tokenizer.decode(tokens)
+                text = _tidy_spaces(tokenizer.decode(tokens))
 
                 # Hallucination guard
                 fallback = False
                 if _is_dash_hallucination(src_text, text):
-                    if input_token_count > 8:
-                        text = text.lstrip().lstrip("".join(_DASH_PREFIXES)).lstrip()
-                        if not text:
-                            fallback = True
-                    else:
-                        fallback = True
+                    text = text.lstrip().lstrip("".join(_DASH_PREFIXES)).lstrip()
+                full = text
+                text = _drop_invented_reply(src_text, text, input_token_count <= 8)
+                if not text:
+                    fallback = True
+                elif text != full:
+                    tokens = tokenizer.encode(text, out_type=str)
                 if not fallback and _is_source_copy_with_tail(src_text, text):
                     fallback = True
                 elif input_token_count <= 4:
-                    if per_token < -0.8 or len(tokens) > input_token_count * 2 + 2:
+                    # The score is an average: a right answer of one word (Wald,
+                    # "Forest") scores as low as a wrong one of many
+                    lowest = -1.1 if len(tokens) <= 4 else -1.0
+                    if len(tokens) <= 2:
+                        lowest = -1.8
+                    elif text != full:
+                        lowest = -1.3  # the reply counted in the average
+                    if per_token < lowest or len(tokens) > input_token_count * 2 + 2:
                         fallback = True
                 else:
-                    if per_token < -1.0 and len(tokens) > input_token_count * 2:
+                    # Below -1.5 it is made up: "Gained 3 potions" in Chinese became "The
+                    # first time I saw the water, I was very happy."
+                    if per_token < -1.5 or (
+                            per_token < -1.0 and len(tokens) > input_token_count * 2):
                         fallback = True
                 if not fallback and _has_oscillatory_repetition(tokens):
                     fallback = True

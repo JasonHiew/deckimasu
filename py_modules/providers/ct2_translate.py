@@ -12,7 +12,9 @@ from typing import List, Optional
 
 from .base import TranslationProvider, ProviderType
 from .nllb_downloader import NLLB_LANG_MAP, NLLBDownloader
-from .language_detection import CJK_FAMILIES, dominant_family, flores_families
+from .language_detection import (
+    CJK_FAMILIES, dominant_family, family_of, flores_families, letter_families,
+)
 from . import python_runtime
 from .wrapped_lines import split_lines
 
@@ -31,26 +33,68 @@ _SKIP_TRANSLATE_TOKENS = {
     "l1", "l2", "l3", "l4", "l5",
     "r1", "r2", "r3", "r4", "r5",
     "lb", "rb", "lt", "rt",
+    # EXP came out as "end" in Japanese
+    "hp", "mp", "sp", "ap", "xp", "exp", "lv", "lvl", "atk", "def", "str", "agi", "dex",
+    "int", "vit", "luk", "npc", "dlc", "fps", "pvp",
 }
 
 _SHORT_TEXT_CHAR_LIMIT = 20
 
-# NLLB was trained on single sentences and the decoder is O(n^2) in length,
-# so splitting long inputs is a real speed win. In-batch dedup covers the
-# extra fragments.
-_SPLIT_SENTENCES_CHAR_LIMIT = 60
-
+# NLLB was trained on single sentences: given two or three short ones it often
+# leaves out the last. Splitting is faster too (the decoder is O(n^2) in length),
+# and in-batch dedup covers the extra fragments.
 # End punctuation + whitespace (ASCII and CJK). Candidates shorter than
 # 5 chars are rejected so "Mr." and "e.g." don't get split.
-_SENTENCE_END_RE = re.compile(r"[.!?。！？]+[\s　]+")
+# ";" is the Greek question mark.
+_SENTENCE_END_RE = re.compile(r"(?:[.!?。！？।؟\u037e]+|(?<=[\u0370-\u03ff\u1f00-\u1fff]);)[\s　]+")
+
+# Not the end of a sentence: Dr. Smith, J. Smith, Nr. 5. Matched together with
+# the first character after it
+_ABBREVIATION_RE = re.compile(
+    r"(?:^|[\s(\"'])(?:"
+    r"(?:[^\W\d_]|Mr|Mrs|Ms|Mme|Dr|Dra|Sr|Sra|Hr|Fr|St|Prof|Jr|Lt|Sgt|Capt|Gen|Col|vs|Др|Mt)\..?"
+    r"|(?:No|Nr|Lv)\.\d)$")
+
+# Japanese and Chinese have no space after a sentence. Given several at once,
+# NLLB often leaves out the last one. Not before a closing quote, as in 「誰だ！」と
+_CJK_SENTENCE_END_RE = re.compile(
+    r"(?:[。！？]|(?<=[\u3040-\u30ff\u3400-\u9fff])[!?])[。！？!?]*(?![。！？!?」』）)”\"'…\s])")
+
+_PAUSE_RE = re.compile(r"[.!?,;:…。！？、，،]\s*\w")
+
+_CJK_CHAR_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
+
+# The model was mostly trained with "?": "؟" gave "Who are you? !", and the
+# Greek ";" came back untranslated
+_QUESTION_MARK_RE = re.compile(r"؟|(?<=[\u0370-\u03ff\u1f00-\u1fff])[;\u037e](?=\s|$)")
 
 # Comma/semicolon fallback for long prose without periods. Only runs when
-# a sentence is still above _CLAUSE_SPLIT_MIN_CHARS after the first pass.
+# a sentence is still above _CLAUSE_SPLIT_MIN_CHARS after the first pass: cut at
+# its commas, a sentence loses its meaning.
 _CLAUSE_BREAK_RE = re.compile(r"[,;、，；][\s　]+")
-_CLAUSE_SPLIT_MIN_CHARS = 80
+_CLAUSE_SPLIT_MIN_CHARS = 200
 
-_SENTENCE_ENDERS = set(".!?。！？।…")
-_TRAILING_ENDERS = ".!?。！？।…"
+_RETRY_WHOLE_CHAR_LIMIT = 60
+
+# "2. Laden" came out as "Secondary storage": the number of a list entry, a
+# bullet or the ―― before narration is put back after the translation
+_LEAD_RE = re.compile(r"\d{1,2}(?:[.)]\s+|\.(?=[^\W\d_]))|([・•●―─])\1*\s*")
+
+_ANSWER_BREAK_RE = re.compile(r"(\s*[/|・]\s*|\s+)")
+_YES_NO = {
+    "en": ("Yes", "No"), "ja": ("はい", "いいえ"), "zh-CN": ("是", "否"), "zh-TW": ("是", "否"),
+    "ko": ("예", "아니오"), "de": ("Ja", "Nein"), "fr": ("Oui", "Non"), "es": ("Sí", "No"),
+    "it": ("Sì", "No"), "pt": ("Sim", "Não"), "ru": ("Да", "Нет"), "ar": ("نعم", "لا"),
+    "nl": ("Ja", "Nee"), "no": ("Ja", "Nei"), "pl": ("Tak", "Nie"), "tr": ("Evet", "Hayır"),
+    "uk": ("Так", "Ні"), "el": ("Ναι", "Όχι"), "fi": ("Kyllä", "Ei"), "th": ("ใช่", "ไม่"),
+    "vi": ("Có", "Không"), "ro": ("Da", "Nu"), "bg": ("Да", "Не"), "hi": ("हाँ", "नहीं"),
+    "id": ("Ya", "Tidak"), "hr": ("Da", "Ne"), "cs": ("Ano", "Ne"), "hu": ("Igen", "Nem"),
+    "sv": ("Ja", "Nej"), "da": ("Ja", "Nej"),
+}
+_YES_NO_ALIASES = {"네": "예", "아니요": "아니오"}
+
+_SENTENCE_ENDERS = set(".!?。！？।؟…")
+_TRAILING_ENDERS = ".!?。！？।؟…"
 
 _FAMILY_LANGS = {}
 for _code, _nllb in NLLB_LANG_MAP.items():
@@ -60,6 +104,8 @@ for _code, _nllb in NLLB_LANG_MAP.items():
 _LID_MIN_LETTERS = 12
 _PLUGIN_TO_LID = {"zh-CN": "zh", "zh-TW": "zh", "no": "nb"}
 
+
+_WORD_CHAR_FAMILIES = CJK_FAMILIES | {"Hangul"}
 
 _ZERO_WIDTH_CHARS = "\u200b\u200c\u200d\u200e\u200f\ufeff"
 
@@ -79,11 +125,14 @@ def _normalize_unicode(src: str) -> str:
 
 
 def _is_only_punct_or_digits(s: str) -> bool:
-    return all(c.isdigit() or c.isspace() or c in ".,;:!?-_()[]{}'\"" for c in s)
+    return not any(c.isalpha() for c in s)
 
 
 def _is_number_heavy(s: str) -> bool:
     """Mostly digits, at most 2 letters: "5 HP", "102", "3/10", etc"""
+    # Two kanji, kana or Hangul are already words: 5日目, 10年前, 第3章
+    if any(family_of(c) in _WORD_CHAR_FAMILIES for c in s):
+        return False
     alpha = sum(1 for c in s if c.isalpha())
     digit = sum(1 for c in s if c.isdigit())
     return digit > 0 and alpha <= 2
@@ -104,21 +153,34 @@ def _should_skip_translation(src: str) -> bool:
     return False
 
 
-def _normalize_caps(src: str):
+def _lower(s: str, lang: str) -> str:
+    """Turkish has two letters: I/ı and İ/i. It has no Q, W and X"""
+    if lang == "tr" and not re.search("[QWX]", s):
+        s = s.replace("I", "ı").replace("İ", "i")
+    return s.lower()
+
+
+def _upper(s: str, lang: str) -> str:
+    if lang == "tr":
+        s = s.replace("i", "İ")
+    return s.upper()
+
+
+def _normalize_caps(src: str, lang: str = ""):
     """Lowercase short ALL-CAPS strings; NLLB handles cased text better.
     Caller re-uppercases the output."""
     stripped = src.strip()
     upper = sum(1 for c in stripped if c.isupper())
     cased = upper + sum(1 for c in stripped if c.islower())
     if cased >= 4 and upper / cased >= 0.9:
-        return stripped.lower(), True
+        return _lower(stripped, lang), True
     return src, False
 
 
-def _sentence_case(s: str) -> str:
+def _sentence_case(s: str, lang: str = "") -> str:
     for i, c in enumerate(s):
         if c.isalpha():
-            return s[:i] + c.upper() + s[i + 1:]
+            return s[:i] + _upper(c, lang) + s[i + 1:]
     return s
 
 
@@ -150,6 +212,15 @@ def _lid_eligible(text: str) -> bool:
     return True
 
 
+def _has_source_words(text: str, src_fams: set) -> bool:
+    """Games mix scripts: HP回復, EXP 획득, BOSS战. Latin has more letters there,
+    but the word to translate is in the source script. A stray misread letter in
+    an English line is not enough."""
+    counts = letter_families(text)
+    own = sum(n for f, n in counts.items() if f in src_fams)
+    return own * 5 >= sum(counts.values()) - own
+
+
 def _route_line(text: str, src_code: str, tgt_code: str):
     src_fams = flores_families(NLLB_LANG_MAP.get(src_code, ""))
     tgt_fams = flores_families(NLLB_LANG_MAP.get(tgt_code, ""))
@@ -168,6 +239,8 @@ def _route_line(text: str, src_code: str, tgt_code: str):
                     on[tgt_code] = ("passthrough", None)
                 return "lid", {"cands": cands, "on": on,
                                "default": ("translate", src_code)}
+        return "translate", src_code
+    if fam == "Latin" and _has_source_words(text, src_fams):
         return "translate", src_code
     if fam in tgt_fams:
         # Already target language
@@ -191,33 +264,82 @@ def _route_line(text: str, src_code: str, tgt_code: str):
     return "translate", src_code
 
 
-def _build_frags(body: str, was_caps: bool) -> List[dict]:
+def _translate_yes_no(line: str, source_lang: str, target_lang: str) -> Optional[str]:
+    """はい, or はい　いいえ. Alone, NLLB makes "Yes, I did" of it, which is rejected."""
+    line = line.strip()
+    # The cursor of a menu: ▶はい
+    body = line.lstrip("▶►・●■¡¿ ")
+    end = re.search(r"\s*[.!?。！？]*$", body)
+    body, end = body[:end.start()], end[0].strip()
+    if target_lang not in ("ja", "zh-CN", "zh-TW"):
+        end = end.replace("。", ".")
+    words = _ANSWER_BREAK_RE.split(body)
+    answers = [_lower(w, source_lang) for w in _YES_NO.get(source_lang, ())]
+    out = []
+    for i, word in enumerate(words):
+        if i % 2:
+            out.append(word)
+            continue
+        key = _lower(word, source_lang)
+        key = _YES_NO_ALIASES.get(key, key)
+        if key not in answers or target_lang not in _YES_NO:
+            return None
+        answer = _YES_NO[target_lang][answers.index(key)]
+        out.append(_upper(answer, target_lang) if word.isupper() and len(word) > 1 else answer)
+    cursor = re.match(r"[▶►・●■ ]*", line)[0]
+    return cursor + "".join(out) + end
+
+
+def _split_lead(line: str):
+    m = _LEAD_RE.match(line)
+    # Not when it is on both sides, like ――10年後――
+    if not m or line.rstrip()[-1] == line[0]:
+        return "", line
+    rest = line[m.end():]
+    return ("", line) if _should_skip_translation(rest) else (m.group(), rest)
+
+
+# John: Hey, over here! / 村長:よく来たな
+_SPEAKER_RE = re.compile(r"([^\s:][^:]{0,19}:)(?:\s+|(?=[\u3040-\u30ff\u3400-\u9fff]{4}|[\u3040-\u30ff\u3400-\u9fff]+\W*$))")
+
+
+def _build_frags(body: str, was_caps: bool, lang: str) -> List[dict]:
     fragments = [body]
-    if len(body) >= _SPLIT_SENTENCES_CHAR_LIMIT:
-        split = _split_sentences(body)
-        if len(split) > 1:
-            fragments = split
+    split = _split_sentences(body, was_caps)
+    if len(split) > 1:
+        fragments = split
     frags = []
     for f in fragments:
+        source = _upper(f, lang) if was_caps else f
         if was_caps:
-            f = _sentence_case(f)
+            f = _sentence_case(f, lang)
+        f = _QUESTION_MARK_RE.sub("?", f)
         f, punct_added = _append_terminal_punct(f)
-        frags.append({"text": f, "caps": was_caps,
+        frags.append({"text": f, "source": source, "caps": was_caps,
                       "punct": punct_added, "idx": None})
     return frags
 
 
-def _split_sentences(text: str) -> List[str]:
+def _split_sentences(text: str, was_caps: bool = False) -> List[str]:
     text = text.strip()
     if not text:
         return []
     sentences = []
     start = 0
-    for match in _SENTENCE_END_RE.finditer(text):
-        end = match.end()
+    ends = {m.end() for regex in (_SENTENCE_END_RE, _CJK_SENTENCE_END_RE) for m in regex.finditer(text)}
+    for end in sorted(ends):
         candidate = text[start:end].rstrip()
+        following = text[end:end + 1]
+        # Text in capitals arrives in lower case
+        cased = candidate.title() if was_caps else candidate
         # Drop tiny pieces so "Mr." and "e.g." don't split.
-        if len(candidate) < 5:
+        shortest = 3 if _CJK_CHAR_RE.match(candidate) else 5
+        if len(candidate) < shortest or _ABBREVIATION_RE.search(cased + following):
+            continue
+        # "But... why?" is one sentence
+        if following.islower() and not was_caps:
+            continue
+        if len(candidate) < 10 and candidate.endswith(".."):
             continue
         sentences.append(candidate)
         start = end
@@ -400,6 +522,62 @@ class CT2TranslateProvider(TranslationProvider):
             self._translate_batch_sync, texts, source_lang, target_lang
         )
 
+    def _retry_whole_lines(self, lines_meta, fallback_flags, target_lang):
+        """One word alone ("Nein!") is often rejected, but fine with the rest of
+        its line. Longer lines keep their sentences: whole, they would lose some."""
+        retry = [
+            lm for lm in lines_meta
+            if len(lm["frags"]) == 2 and len(lm["body"]) < _RETRY_WHOLE_CHAR_LIMIT
+            and any(fallback_flags[fe["idx"]] for fe in lm["frags"])
+        ]
+        if not retry:
+            return
+        result = self._send_command({
+            "cmd": "translate",
+            "texts": [lm["body"] for lm in retry],
+            "src_langs": [lm["tag"] for lm in retry],
+            "tgt_lang": NLLB_LANG_MAP[target_lang],
+        })
+        if not result.get("ok"):
+            return
+        for lm, out, rejected in zip(
+            retry, result.get("translations") or [], result.get("fallbacks") or []
+        ):
+            # "Stop! Who are you?" must not lose its first sentence
+            if not rejected and _PAUSE_RE.search(out):
+                lm["whole"] = _upper(out, target_lang) if lm["caps"] else out
+
+    def _restore_speakers(self, fragments, tags, translations, fallback_flags, tgt_nllb):
+        """The name in "John: Hey, over here!" is often lost. Translate it and the
+        rest apart then."""
+        redo = []
+        for i, fragment in enumerate(fragments):
+            speaker = _SPEAKER_RE.match(fragment)
+            if (speaker and any(c.isalpha() for c in speaker[1])
+                    and not fallback_flags[i] and not re.search("[:：]", translations[i])):
+                redo.append((i, speaker[1], fragment[speaker.end():]))
+        if not redo:
+            return
+        result = self._send_command({
+            "cmd": "translate",
+            "texts": [text for _, name, rest in redo for text in (name, rest)],
+            "src_langs": [tags[i] for i, _, _ in redo for _ in range(2)],
+            "tgt_lang": tgt_nllb,
+        })
+        if not result.get("ok"):
+            return
+        outs = result.get("translations") or []
+        rejected = result.get("fallbacks") or []
+        if not len(outs) == len(rejected) == 2 * len(redo):
+            return
+        for n, (i, name, _) in enumerate(redo):
+            new_name, rest = outs[2 * n].strip(), outs[2 * n + 1].strip()
+            if rejected[2 * n + 1] or not rest:
+                continue
+            if rejected[2 * n] or not new_name.endswith((":", "：")):
+                new_name = name
+            translations[i] = f"{new_name} {rest}"
+
     def _translate_batch_sync(
         self, texts: List[str], source_lang: str, target_lang: str
     ) -> List[str]:
@@ -446,24 +624,32 @@ class CT2TranslateProvider(TranslationProvider):
             start = len(lines_meta)
             for li, line in enumerate(split_lines(normalized)):
                 sep = "" if li == 0 else "\n"
+                answer = _translate_yes_no(line, source_lang, target_lang)
+                if answer is not None:
+                    lines_meta.append({"orig": line, "sep": sep, "kind": "translate",
+                                       "whole": answer, "tag": src_nllb, "frags": []})
+                    continue
                 if _should_skip_translation(line):
                     lines_meta.append({"orig": line, "sep": sep,
                                        "kind": "skip", "frags": []})
                     continue
-                body, was_caps = _normalize_caps(line)
+                lead, rest = _split_lead(line)
+                sep_lead = sep + lead
+                body, was_caps = _normalize_caps(rest, source_lang)
                 # Route on the lowercased body: LID misreads ALL-CAPS text
                 kind, route = _route_line(body, source_lang, target_lang)
                 if kind == "passthrough":
-                    lines_meta.append({"orig": line, "sep": sep,
+                    lines_meta.append({"orig": rest, "sep": sep_lead,
                                        "kind": "passthrough", "frags": []})
                 elif kind == "lid":
-                    lines_meta.append({"orig": line, "sep": sep, "kind": "lid",
+                    lines_meta.append({"orig": rest, "sep": sep_lead, "kind": "lid",
                                        "spec": route, "body": body,
                                        "caps": was_caps, "frags": []})
                 else:
-                    lines_meta.append({"orig": line, "sep": sep,
+                    lines_meta.append({"orig": rest, "sep": sep_lead,
                                        "kind": "translate",
-                                       "frags": _build_frags(body, was_caps),
+                                       "body": body, "caps": was_caps,
+                                       "frags": _build_frags(body, was_caps, source_lang),
                                        "tag": NLLB_LANG_MAP.get(route) or src_nllb})
             slots.append({"source": t, "kind": "translate",
                           "start": start, "end": len(lines_meta)})
@@ -480,7 +666,7 @@ class CT2TranslateProvider(TranslationProvider):
                 lid_cands.append(sorted(m))
             resp = self._send_command({
                 "cmd": "lid",
-                "texts": [lm["body"] for lm in pending],
+                "texts": [lm["orig"].lower() if lm["caps"] else lm["body"] for lm in pending],
                 "candidates": lid_cands,
             })
             langs = resp.get("langs") if resp.get("ok") else None
@@ -499,13 +685,19 @@ class CT2TranslateProvider(TranslationProvider):
                 else:
                     lm["kind"] = "translate"
                     lm["tag"] = NLLB_LANG_MAP.get(code) or src_nllb
-                    lm["frags"] = _build_frags(lm["body"], lm["caps"])
+                    if lm["caps"] and code != source_lang:
+                        lm["body"] = lm["orig"].lower()
+                    lm["frags"] = _build_frags(lm["body"], lm["caps"], code)
 
         # Dedupe identical fragments (repeated UI strings, names, HP/Lv labels)
         unique_fragments = []
         unique_tags = []
         dedupe_index = {}
         for lm in lines_meta:
+            # The model reads Traditional Chinese better under the Simplified code:
+            # 繼續, 設定 and 儲存 came back untranslated
+            if lm.get("tag") == "zho_Hant" and tgt_nllb != "zho_Hans":
+                lm["tag"] = "zho_Hans"
             for fe in lm["frags"]:
                 key = (fe["text"], lm["tag"])
                 idx = dedupe_index.get(key)
@@ -554,6 +746,9 @@ class CT2TranslateProvider(TranslationProvider):
             if not isinstance(fallback_flags, list) or len(fallback_flags) != len(unique_fragments):
                 fallback_flags = [False] * len(unique_fragments)
 
+            self._restore_speakers(
+                unique_fragments, unique_tags, unique_translations, fallback_flags, tgt_nllb)
+
             token_counts = result.get("token_counts") or []
             if token_counts:
                 logger.debug(f"  CT2 token counts: {token_counts}")
@@ -568,6 +763,8 @@ class CT2TranslateProvider(TranslationProvider):
             unique_translations = []
             fallback_flags = []
 
+        self._retry_whole_lines(lines_meta, fallback_flags, target_lang)
+
         translations = []
         for slot in slots:
             if slot["kind"] == "skip":
@@ -579,20 +776,25 @@ class CT2TranslateProvider(TranslationProvider):
                 if lm["kind"] != "translate":
                     parts.append(lm["sep"] + lm["orig"])
                     continue
+                if lm.get("whole"):
+                    translated_lines += 1
+                    parts.append(lm["sep"] + lm["whole"])
+                    continue
                 pieces = []
-                failed = False
+                failed = 0
                 for fe in lm["frags"]:
                     out = unique_translations[fe["idx"]]
                     if fallback_flags[fe["idx"]] or not out or not out.strip():
-                        failed = True
-                        break
+                        failed += 1
+                        pieces.append(fe["source"])
+                        continue
                     if fe["punct"]:
                         out = out.rstrip().rstrip(_TRAILING_ENDERS).rstrip()
                     if fe["caps"]:
-                        out = out.upper()
+                        out = _upper(out, target_lang)
                     pieces.append(out)
-                # keep the whole line when rejected
-                if failed:
+                # A rejected sentence stays as it is, the others are still useful
+                if failed == len(lm["frags"]):
                     parts.append(lm["sep"] + lm["orig"])
                 else:
                     translated_lines += 1

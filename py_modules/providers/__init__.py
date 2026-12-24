@@ -83,6 +83,9 @@ class ProviderManager:
         self._rapidocr_persistent_mode = False  # Keep worker alive between requests
         self._chromescreenai_persistent_mode = False  # Same for Chrome Screen AI
         self._ct2_persistent_mode = False  # Same for CT2/NLLB translation
+        # Off while the plugin is disabled: the status poll creates providers then
+        # too, and they must not load their model
+        self._workers_enabled = True
 
         # CT2 translation
         self._ct2_models_dir = None
@@ -227,6 +230,9 @@ class ProviderManager:
             rapidocr.set_unclip_ratio(unclip_ratio)
         logger.debug(f"RapidOCR unclip_ratio set to {unclip_ratio}")
 
+    def set_workers_enabled(self, enabled: bool) -> None:
+        self._workers_enabled = bool(enabled)
+
     def set_rapidocr_persistent_mode(
         self, enabled: bool, apply_to_provider: bool = True
     ) -> None:
@@ -251,6 +257,8 @@ class ProviderManager:
     def stop_rapidocr_worker(self) -> None:
         rapidocr = self._ocr_providers.get(ProviderType.RAPIDOCR)
         if rapidocr:
+            # Also turns the mode off, or resume would find it on and not warm up
+            rapidocr.set_persistent_mode(False)
             rapidocr.stop_worker()
 
     def resume_rapidocr_worker(self) -> None:
@@ -278,6 +286,7 @@ class ProviderManager:
     def stop_chromescreenai_worker(self) -> None:
         provider = self._ocr_providers.get(ProviderType.CHROME_SCREEN_AI)
         if provider:
+            provider.set_persistent_mode(False)
             provider.stop_worker()
 
     def resume_chromescreenai_worker(self) -> None:
@@ -309,7 +318,9 @@ class ProviderManager:
     def stop_ct2_worker(self) -> None:
         provider = self._translation_providers.get(ProviderType.CT2)
         if provider:
+            # A worker started without the mode holds the model too (about 1.5 GB)
             provider.set_persistent_mode(False)
+            provider.shutdown()
 
     def resume_ct2_worker(self) -> None:
         if not self._ct2_persistent_mode:
@@ -358,7 +369,7 @@ class ProviderManager:
                 )
                 provider.set_box_thresh(self._rapidocr_box_thresh)
                 provider.set_unclip_ratio(self._rapidocr_unclip_ratio)
-                if self._rapidocr_persistent_mode:
+                if self._rapidocr_persistent_mode and self._workers_enabled:
                     provider.set_persistent_mode(True)
                 self._ocr_providers[provider_type] = provider
             elif provider_type == ProviderType.OCR_SPACE:
@@ -377,7 +388,7 @@ class ProviderManager:
             elif provider_type == ProviderType.CHROME_SCREEN_AI:
                 model_dir = self._screenai_downloader.get_resources_dir() if self._screenai_downloader else ""
                 provider = ChromeScreenAIProvider(model_dir=model_dir)
-                if self._chromescreenai_persistent_mode:
+                if self._chromescreenai_persistent_mode and self._workers_enabled:
                     provider.set_persistent_mode(True)
                 self._ocr_providers[provider_type] = provider
 
@@ -419,7 +430,7 @@ class ProviderManager:
                     provider = CT2TranslateProvider(
                         model_manager=self._model_manager
                     )
-                    if self._ct2_persistent_mode:
+                    if self._ct2_persistent_mode and self._workers_enabled:
                         provider.set_persistent_mode(True)
                     self._translation_providers[provider_type] = provider
             elif provider_type == ProviderType.QUICKMT:

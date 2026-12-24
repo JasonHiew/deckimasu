@@ -1563,6 +1563,7 @@ class Plugin:
                 self._input_mode = value
             elif key == "enabled":
                 if self._provider_manager:
+                    self._provider_manager.set_workers_enabled(bool(value))
                     if value:
                         if self._rapidocr_persistent_mode:
                             self._provider_manager.resume_rapidocr_worker()
@@ -1574,6 +1575,7 @@ class Plugin:
                         self._provider_manager.stop_rapidocr_worker()
                         self._provider_manager.stop_chromescreenai_worker()
                         self._provider_manager.stop_ct2_worker()
+                        self._provider_manager.stop_quickmt_worker()
             elif key == "google_api_key":
                 # Single API key for both Vision and Translate
                 self._google_vision_api_key = value
@@ -3482,6 +3484,7 @@ class Plugin:
             # Only spin up the worker if the plugin is enabled right now;
             # the preference is always stored so re-enable can pick it up.
             plugin_enabled_at_boot = self._settings.get_setting("enabled", True)
+            self._provider_manager.set_workers_enabled(plugin_enabled_at_boot)
             self._provider_manager.set_rapidocr_persistent_mode(
                 self._rapidocr_persistent_mode,
                 apply_to_provider=plugin_enabled_at_boot,
