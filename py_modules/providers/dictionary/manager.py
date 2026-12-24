@@ -130,7 +130,8 @@ class DictionaryManager:
     def annotate(self, text):
         """Furigana segments for text. Cached, since the overlay asks for the same
         captions again; the cache resets when the enabled dictionaries change."""
-        key = tuple(h.title for h in self.store.enabled_handles())
+        # By id, not title: an update gets a new id but can keep its title
+        key = tuple(h.id for h in self.store.enabled_handles())
         with self._lock:
             if key != self._annotate_key:
                 self._annotate_cache.clear()
@@ -359,6 +360,7 @@ class DictionaryManager:
     def _do_check(self, then_update=False):
         entries = [e for e in self.store.list()
                    if e.get("index", {}).get("isUpdatable") and e.get("index", {}).get("indexUrl")]
+        failed = 0
         for i, e in enumerate(entries):
             if self._cancel.is_set():
                 raise ImportCancelled()
@@ -370,10 +372,15 @@ class DictionaryManager:
                 self.store.update_info(e["id"], latestRevision=remote.get("revision"), checkedAt=time.time())
             except Exception as ex:
                 logger.warning(f"Update check failed for {e['title']}: {ex}")
+                failed += 1
         available = sum(1 for d in self.list_dictionaries() if d["updateAvailable"])
         with self._lock:
-            self._last_message = (f"{available} update(s) available" if available
-                                  else "All dictionaries are up to date")
+            if available:
+                self._last_message = f"{available} update(s) available"
+            elif not failed:
+                self._last_message = "All dictionaries are up to date"
+            else:
+                self._last_message = f"Could not check {failed} of {len(entries)} dictionaries for updates"
         if then_update and available:
             self.update()
 
@@ -388,6 +395,8 @@ class DictionaryManager:
             self._set_status(title=index.get("title", job["title"]))
 
         replace_id = job.get("replaceId")
+        if replace_id is not None and self.store.get(replace_id) is None:
+            return  # Deleted while the update was waiting its turn
         temp_path = os.path.join(self.root_dir, f"{uuid.uuid4().hex[:12]}.download")
         try:
             # A stalled or dropped connection starts the download over (servers
