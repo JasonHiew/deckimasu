@@ -8,6 +8,7 @@ from typing import List
 import requests
 
 from .base import TranslationProvider, ProviderType, NetworkError, ApiKeyError, RateLimitError, classify_google_error
+from .wrapped_lines import join_wrapped_lines
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +102,7 @@ class GoogleTranslateProvider(TranslationProvider):
             url = f"{self._endpoint}?key={self._api_key}"
 
             request_data = {
-                "q": texts,
+                "q": [join_wrapped_lines(t) for t in texts],
                 "target": target_lang,
                 "format": "text"
             }

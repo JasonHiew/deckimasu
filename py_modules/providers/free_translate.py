@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 
 from .base import TranslationProvider, ProviderType, NetworkError
+from .wrapped_lines import join_wrapped_lines
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +105,7 @@ class FreeTranslateProvider(TranslationProvider):
                 'sl': source_lang,
                 'tl': target_lang,
                 'dt': 't',
-                'q': text
+                'q': join_wrapped_lines(text)
             }
 
             headers = {

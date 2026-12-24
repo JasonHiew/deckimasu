@@ -14,6 +14,7 @@ from .base import TranslationProvider, ProviderType
 from .nllb_downloader import NLLB_LANG_MAP, NLLBDownloader
 from .language_detection import CJK_FAMILIES, dominant_family, flores_families
 from . import python_runtime
+from .wrapped_lines import split_lines
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +51,6 @@ _CLAUSE_SPLIT_MIN_CHARS = 80
 
 _SENTENCE_ENDERS = set(".!?。！？।…")
 _TRAILING_ENDERS = ".!?。！？।…"
-
-_BULLET_RE = re.compile(r"^(?:[-*•·▪●‣◦›»]|\d{1,3}[.)])(?:\s|$)")
 
 _FAMILY_LANGS = {}
 for _code, _nllb in NLLB_LANG_MAP.items():
@@ -140,48 +139,6 @@ def _append_terminal_punct(frag: str):
     if fam == "Devanagari":
         return stripped + "।", True
     return stripped + ".", True
-
-
-def _soft_wrap_joiner(prev: str, line: str):
-    """Joiner if `line` continues `prev`, else None."""
-    if prev[-1] in _SENTENCE_ENDERS or prev.endswith(":"):
-        return None
-    if _BULLET_RE.match(line):
-        return None
-    if prev.endswith("-"):
-        return ""
-    first = line[0]
-    if first.isalpha() and first.islower():
-        return " "
-    if prev.endswith(","):
-        return " "
-    # Wrapped label/title ending on a single capitalized word
-    if (first.isalpha() and first.isupper()
-            and prev[-1].isalpha() and prev[-1].islower()
-            and len(line.split()) == 1):
-        return " "
-    pf = dominant_family(prev)
-    if pf in CJK_FAMILIES and dominant_family(line) in CJK_FAMILIES and len(prev) >= 20:
-        return ""
-    return None
-
-
-def _split_lines(text: str) -> List[str]:
-    lines = [l.strip() for l in text.split("\n")]
-    lines = [l for l in lines if l]
-    if len(lines) <= 1:
-        return lines
-    merged = [lines[0]]
-    for line in lines[1:]:
-        prev = merged[-1]
-        joiner = _soft_wrap_joiner(prev, line)
-        if joiner is None:
-            merged.append(line)
-        elif joiner == "" and prev.endswith("-"):
-            merged[-1] = prev[:-1] + line
-        else:
-            merged[-1] = prev + joiner + line
-    return merged
 
 
 def _lid_eligible(text: str) -> bool:
@@ -487,7 +444,7 @@ class CT2TranslateProvider(TranslationProvider):
                 continue
 
             start = len(lines_meta)
-            for li, line in enumerate(_split_lines(normalized)):
+            for li, line in enumerate(split_lines(normalized)):
                 sep = "" if li == 0 else "\n"
                 if _should_skip_translation(line):
                     lines_meta.append({"orig": line, "sep": sep,
