@@ -55,7 +55,10 @@ def prepare(text):
     for line in (l.strip() for l in text.splitlines()):
         if not line:
             continue
-        if not entries or _is_new_entry(last, line, text):
+        # A first line far shorter than the next is no wrapped one but a name: 村長
+        is_name = (len(entries) == 1 and entries[0] == last and 2 * len(last) <= len(line)
+                   and not _PUNCTUATION.search(last) and not last.endswith(_GOES_ON))
+        if not entries or is_name or _is_new_entry(last, line, text):
             entries.append(line)
         else:
             space = " " if last[-1].isascii() and line[0].isascii() else ""
