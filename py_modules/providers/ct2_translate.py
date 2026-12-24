@@ -32,6 +32,9 @@ _SKIP_TRANSLATE_TOKENS = {
     "l1", "l2", "l3", "l4", "l5",
     "r1", "r2", "r3", "r4", "r5",
     "lb", "rb", "lt", "rt",
+    # EXP came out as "end" in Japanese
+    "hp", "mp", "sp", "ap", "xp", "exp", "lv", "lvl", "atk", "def", "str", "agi", "dex",
+    "int", "vit", "luk", "npc", "dlc", "fps", "pvp",
 }
 
 _SHORT_TEXT_CHAR_LIMIT = 20

@@ -212,40 +212,23 @@ def main():
                 sp_tokens = tokenizer.encode(t, out_type=str)
                 tokenized.append([src] + sp_tokens + ["</s>"])
 
-            # Adapt decoding strategy based on input length.
-            # Short texts (labels, single words) are out-of-distribution for
-            # NLLB and hallucinate with beam search, so use greedy decoding
-            # with aggressive length penalty to stay close to the source.
+            # The same settings whatever else is on the screen, so that a word is
+            # judged the same way next to a sentence as on its own.
+            # 32+3n leaves room for high-expansion pairs (ja->en etc.); the guards
+            # below own the runaway cases.
             max_input_tokens = max(len(t) - 2 for t in tokenized)  # minus lang + </s>
-
-            if max_input_tokens <= 4:
-                beam = 1
-                length_pen = 0.2
-                no_repeat = 3
-                rep_pen = 1.2  # short path only
-                # EN->JA/KO/ZH/DE can expand >1.5x on 2-4 token inputs
-                max_output = max(int(max_input_tokens * 2) + 2, 5)
-            else:
-                # 1.3B distilled is stable at beam=1, so skip beam search
-                beam = 1
-                no_repeat = 4
-                rep_pen = 1.0
-                length_pen = 1.0
-                # 32+3n leaves room for high-expansion pairs (ja->en etc.);
-                # the guards below own the runaway cases.
-                max_output = 32 + 3 * max_input_tokens
+            max_output = 32 + 3 * max_input_tokens
 
             max_output = min(max_output, 256)
 
             results = translator.translate_batch(
                 tokenized,
                 target_prefix=[[tgt_lang]] * len(texts),
-                beam_size=beam,
+                beam_size=1,  # 1.3B distilled is stable without beam search
                 max_decoding_length=max_output,
                 max_input_length=512,
-                repetition_penalty=rep_pen,
-                length_penalty=length_pen,
-                no_repeat_ngram_size=no_repeat,
+                length_penalty=1.0,
+                no_repeat_ngram_size=4,
                 disable_unk=True,
                 replace_unknowns=True,
                 return_scores=True,
@@ -280,8 +263,8 @@ def main():
                     fallbacks.append(True)
                     continue
                 token_counts.append({"input": input_token_count, "output": len(tokens)})
-                # Per-token log-prob normalizes across output lengths
-                per_token = score / max(len(tokens), 1)
+                # Already the average per token, with length_penalty=1
+                per_token = score
                 confidences.append(round(per_token, 3))
                 text = _tidy_spaces(tokenizer.decode(tokens))
 
@@ -299,7 +282,7 @@ def main():
                 elif input_token_count <= 4:
                     # The score is an average: a right answer of one word (Wald,
                     # "Forest") scores as low as a wrong one of many
-                    lowest = -1.8 if len(tokens) <= 2 else -0.8
+                    lowest = -1.8 if len(tokens) <= 2 else -1.0
                     if per_token < lowest or len(tokens) > input_token_count * 2 + 2:
                         fallback = True
                 else:
