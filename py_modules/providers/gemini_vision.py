@@ -366,7 +366,9 @@ class GeminiVisionProvider(OCRProvider):
             return []
 
         try:
-            url = f"{GEMINI_API_URL}?key={self._api_key}"
+            # One page holds 50 by default; a model missing from it would be
+            # taken for unavailable and the user's choice switched
+            url = f"{GEMINI_API_URL}?key={self._api_key}&pageSize=1000"
             resp = requests.get(url, timeout=10)
             if resp.status_code != 200:
                 logger.warning(f"Failed to list Gemini models: {resp.status_code}")
