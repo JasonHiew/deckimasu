@@ -164,8 +164,8 @@ class LookupEngine:
         """Best frequency rank of the word as written with kanji. Jiten marks ranks
         of the kana spelling with ㋕ (彼 as あれ is common only in kana), and those
         say nothing about how text written in kanji is read."""
-        ranks = [f["value"] for f in entry["frequencies"]
-                 if isinstance(f.get("value"), (int, float)) and "㋕" not in str(f.get("displayValue", ""))]
+        ranks = [f["order"] for f in entry["frequencies"]
+                 if isinstance(f.get("order"), (int, float)) and "㋕" not in str(f.get("displayValue", ""))]
         return min(ranks) if ranks else _NO_FREQUENCY
 
     @classmethod
@@ -419,10 +419,13 @@ class LookupEngine:
                         if freq is None:
                             continue
                         value, display = freq
-                        g["frequencies"].append({"dictionary": handle.title, "value": value, "displayValue": display})
+                        # Smaller is more common; a list of counts is the other way round
+                        order = -value if occurrence_based and isinstance(value, (int, float)) else value
+                        g["frequencies"].append({"dictionary": handle.title, "value": value, "displayValue": display,
+                                                 "order": order})
                         if primary_freq_dict in (None, handle.id) and isinstance(value, (int, float)):
                             primary_freq_dict = handle.id
-                            g["_freqOrders"].append(-value if occurrence_based else value)
+                            g["_freqOrders"].append(order)
                     elif mode == "pitch":
                         if isinstance(data, dict) and data.get("reading") == g["reading"]:
                             positions = [p.get("position") for p in data.get("pitches", []) if isinstance(p, dict)]
