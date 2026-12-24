@@ -44,7 +44,8 @@ _SHORT_TEXT_CHAR_LIMIT = 20
 # and in-batch dedup covers the extra fragments.
 # End punctuation + whitespace (ASCII and CJK). Candidates shorter than
 # 5 chars are rejected so "Mr." and "e.g." don't get split.
-_SENTENCE_END_RE = re.compile(r"[.!?。！？।؟]+[\s　]+")
+# ";" is the Greek question mark.
+_SENTENCE_END_RE = re.compile(r"(?:[.!?。！？।؟\u037e]+|(?<=[\u0370-\u03ff\u1f00-\u1fff]);)[\s　]+")
 
 # Not the end of a sentence: Dr. Smith, J. Smith, Nr. 5. Matched together with
 # the first character after it
@@ -57,6 +58,12 @@ _ABBREVIATION_RE = re.compile(
 # NLLB often leaves out the last one. Not before a closing quote, as in 「誰だ！」と
 _CJK_SENTENCE_END_RE = re.compile(
     r"(?:[。！？]|(?<=[\u3040-\u30ff\u3400-\u9fff])[!?])[。！？!?]*(?![。！？!?」』）)”\"'…\s])")
+
+_CJK_CHAR_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
+
+# The model was mostly trained with "?": "؟" gave "Who are you? !", and the
+# Greek ";" came back untranslated
+_QUESTION_MARK_RE = re.compile(r"؟|(?<=[\u0370-\u03ff\u1f00-\u1fff])[;\u037e](?=\s|$)")
 
 # Comma/semicolon fallback for long prose without periods. Only runs when
 # a sentence is still above _CLAUSE_SPLIT_MIN_CHARS after the first pass: cut at
@@ -83,8 +90,8 @@ _YES_NO = {
 }
 _YES_NO_ALIASES = {"네": "예", "아니요": "아니오"}
 
-_SENTENCE_ENDERS = set(".!?。！？।…")
-_TRAILING_ENDERS = ".!?。！？।…"
+_SENTENCE_ENDERS = set(".!?。！？।؟…")
+_TRAILING_ENDERS = ".!?。！？।؟…"
 
 _BULLET_RE = re.compile(r"^(?:[-*•·▪●‣◦›»]|\d{1,3}[.)])(?:\s|$)")
 
@@ -328,18 +335,11 @@ def _split_lead(line: str):
     return ("", line) if _should_skip_translation(rest) else (m.group(), rest)
 
 
-# John: Hey, over here! / 村長:よく来たな. Given together, the name is often lost
-_SPEAKER_RE = re.compile(
-    r"([^\s:][^:]{0,19}:)(?:\s+(?=\S+\s+\S)|\s*(?=[\u3040-\u30ff\u3400-\u9fff]{4}))")
+# John: Hey, over here! / 村長:よく来たな
+_SPEAKER_RE = re.compile(r"([^\s:][^:]{0,19}:)(?:\s+|(?=[\u3040-\u30ff\u3400-\u9fff]))")
 
 
 def _build_frags(body: str, was_caps: bool, lang: str) -> List[dict]:
-    speaker = _SPEAKER_RE.match(body)
-    if speaker and any(c.isalpha() for c in speaker[1]):
-        frags = _build_frags(body[speaker.end():], was_caps, lang)
-        name = speaker[1].upper() if was_caps else speaker[1]
-        return [{"text": speaker[1], "source": name, "caps": was_caps,
-                 "punct": False, "speaker": True, "idx": None}] + frags
     fragments = [body]
     split = _split_sentences(body, was_caps)
     if len(split) > 1:
@@ -349,6 +349,7 @@ def _build_frags(body: str, was_caps: bool, lang: str) -> List[dict]:
         source = _upper(f, lang) if was_caps else f
         if was_caps:
             f = _sentence_case(f, lang)
+        f = _QUESTION_MARK_RE.sub("?", f)
         f, punct_added = _append_terminal_punct(f)
         frags.append({"text": f, "source": source, "caps": was_caps,
                       "punct": punct_added, "idx": None})
@@ -368,7 +369,8 @@ def _split_sentences(text: str, was_caps: bool = False) -> List[str]:
         # Text in capitals arrives in lower case
         cased = candidate.title() if was_caps else candidate
         # Drop tiny pieces so "Mr." and "e.g." don't split.
-        if len(candidate) < 5 or _ABBREVIATION_RE.search(cased + following):
+        shortest = 3 if _CJK_CHAR_RE.match(candidate) else 5
+        if len(candidate) < shortest or _ABBREVIATION_RE.search(cased + following):
             continue
         # "But... why?" is one sentence
         if following.islower() and not was_caps:
@@ -563,7 +565,6 @@ class CT2TranslateProvider(TranslationProvider):
             lm for lm in lines_meta
             if len(lm["frags"]) == 2 and len(lm["body"]) < _RETRY_WHOLE_CHAR_LIMIT
             and any(fallback_flags[fe["idx"]] for fe in lm["frags"])
-            and not lm["frags"][0].get("speaker")
         ]
         if not retry:
             return
@@ -580,6 +581,37 @@ class CT2TranslateProvider(TranslationProvider):
         ):
             if not rejected and out.strip():
                 lm["whole"] = _upper(out, target_lang) if lm["caps"] else out
+
+    def _restore_speakers(self, fragments, tags, translations, fallback_flags, tgt_nllb):
+        """The name in "John: Hey, over here!" is often lost. Translate it and the
+        rest apart then."""
+        redo = []
+        for i, fragment in enumerate(fragments):
+            speaker = _SPEAKER_RE.match(fragment)
+            if (speaker and any(c.isalpha() for c in speaker[1])
+                    and not fallback_flags[i] and ":" not in translations[i]):
+                redo.append((i, speaker[1], fragment[speaker.end():]))
+        if not redo:
+            return
+        result = self._send_command({
+            "cmd": "translate",
+            "texts": [text for _, name, rest in redo for text in (name, rest)],
+            "src_langs": [tags[i] for i, _, _ in redo for _ in range(2)],
+            "tgt_lang": tgt_nllb,
+        })
+        if not result.get("ok"):
+            return
+        outs = result.get("translations") or []
+        rejected = result.get("fallbacks") or []
+        if not len(outs) == len(rejected) == 2 * len(redo):
+            return
+        for n, (i, name, _) in enumerate(redo):
+            new_name, rest = outs[2 * n].strip(), outs[2 * n + 1].strip()
+            if rejected[2 * n + 1] or not rest:
+                continue
+            if rejected[2 * n] or not new_name.endswith(":"):
+                new_name = name
+            translations[i] = f"{new_name} {rest}"
 
     def _translate_batch_sync(
         self, texts: List[str], source_lang: str, target_lang: str
@@ -697,6 +729,10 @@ class CT2TranslateProvider(TranslationProvider):
         unique_tags = []
         dedupe_index = {}
         for lm in lines_meta:
+            # The model reads Traditional Chinese better under the Simplified code:
+            # 繼續, 設定 and 儲存 came back untranslated
+            if lm.get("tag") == "zho_Hant" and tgt_nllb != "zho_Hans":
+                lm["tag"] = "zho_Hans"
             for fe in lm["frags"]:
                 key = (fe["text"], lm["tag"])
                 idx = dedupe_index.get(key)
@@ -745,6 +781,9 @@ class CT2TranslateProvider(TranslationProvider):
             if not isinstance(fallback_flags, list) or len(fallback_flags) != len(unique_fragments):
                 fallback_flags = [False] * len(unique_fragments)
 
+            self._restore_speakers(
+                unique_fragments, unique_tags, unique_translations, fallback_flags, tgt_nllb)
+
             token_counts = result.get("token_counts") or []
             if token_counts:
                 logger.debug(f"  CT2 token counts: {token_counts}")
@@ -781,8 +820,7 @@ class CT2TranslateProvider(TranslationProvider):
                 failed = 0
                 for fe in lm["frags"]:
                     out = unique_translations[fe["idx"]]
-                    if (fallback_flags[fe["idx"]] or not out or not out.strip()
-                            or (fe.get("speaker") and not out.rstrip().endswith(":"))):
+                    if fallback_flags[fe["idx"]] or not out or not out.strip():
                         failed += 1
                         pieces.append(fe["source"])
                         continue
