@@ -1294,6 +1294,15 @@ class SettingsManager:
                 logger.debug(f"Settings loaded from {self.settings_path}")
             else:
                 logger.warning(f"Settings file does not exist: {self.settings_path}")
+        except ValueError as e:
+            # Startup writes defaults for every missing setting, which would replace
+            # the API keys and everything else in here. Keep a copy.
+            backup = f"{self.settings_path}.unreadable"
+            logger.error(f"Settings file is damaged ({e}), keeping it as {backup}")
+            try:
+                os.replace(self.settings_path, backup)
+            except OSError as backup_error:
+                logger.error(f"Could not keep the damaged settings file: {backup_error}")
         except Exception as e:
             logger.error(f"Failed to read settings: {str(e)}")
             logger.error(traceback.format_exc())
@@ -1304,8 +1313,14 @@ class SettingsManager:
             self.read()
             self.settings[key] = value
             os.makedirs(os.path.dirname(self.settings_path), exist_ok=True)
-            with open(self.settings_path, 'w') as f:
+            # Written to the side first: a crash, a full disk or the battery running
+            # out halfway would otherwise leave an empty or cut-off file
+            temp_path = f"{self.settings_path}.tmp"
+            with open(temp_path, 'w') as f:
                 json.dump(self.settings, f, indent=4)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_path, self.settings_path)
             logger.debug(f"Saved setting {key}={_mask_for_log(key, value)}")
             return True
         except Exception as e:
