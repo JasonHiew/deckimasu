@@ -278,6 +278,7 @@ import threading
 import queue
 import fcntl
 import struct
+import zlib
 import select
 
 
@@ -1923,7 +1924,7 @@ class Plugin:
                 await asyncio.wait_for(probe.communicate(), timeout=2.0)
                 self._has_pngenc = (probe.returncode == 0)
             except Exception as e:
-                logger.warning(f"pngenc probe failed ({e}); using Pillow fallback")
+                logger.warning(f"pngenc probe failed ({e}); using the raw frame fallback")
                 self._has_pngenc = False
             logger.info(f"GStreamer pngenc available: {self._has_pngenc}")
 
@@ -1932,7 +1933,7 @@ class Plugin:
                 self._fallback_dims = await self._probe_fallback_dims(env)
                 logger.info(f"Fallback capture dims: {self._fallback_dims}")
             if self._fallback_dims is None:
-                logger.error("Cannot run Pillow fallback: pw-dump did not return a Video/Source resolution")
+                logger.error("Cannot capture without pngenc: pw-dump did not return a Video/Source resolution")
                 return {"path": "", "base64": ""}
 
         if self._has_pngenc:
@@ -2062,36 +2063,30 @@ class Plugin:
                 return {"path": screenshot_path, "base64": base64_data}
             else:
                 fw, fh = self._fallback_dims
-                expected_bytes = fw * fh * 3
+                # GStreamer pads each RGB row to 4 bytes
+                stride = (fw * 3 + 3) // 4 * 4
+                expected_bytes = stride * fh
                 if len(out) != expected_bytes:
                     # Source resolution changed (may be dock/undock) - invalidate cache
                     logger.warning(f"Attempt {attempt}: raw size {len(out)} != expected {expected_bytes} for {fw}x{fh}; re-probing dims")
                     self._fallback_dims = None
                     continue
 
-                frame = out
+                if self._rgb_stddev(out) < FALLBACK_STDDEV_THRESHOLD:
+                    # As above: a dark screen with little text is this even too
+                    if out[:stride] * fh != out:
+                        small_frames += 1
+                    if small_frames < 2:
+                        logger.warning(f"Attempt {attempt}: frame too uniform (stddev < {FALLBACK_STDDEV_THRESHOLD}) - likely warmup garbage")
+                        continue
 
-                try:
-                    from PIL import Image, ImageStat
-                    from io import BytesIO
-                    img = Image.frombytes("RGB", (fw, fh), frame)
-                except Exception as e:
-                    logger.warning(f"Attempt {attempt}: Pillow decode failed: {e}")
-                    continue
-
-                if max(ImageStat.Stat(img).stddev) < FALLBACK_STDDEV_THRESHOLD:
-                    logger.warning(f"Attempt {attempt}: frame too uniform (stddev < {FALLBACK_STDDEV_THRESHOLD}) - likely warmup garbage")
-                    continue
-
-                buf = BytesIO()
-                img.save(buf, "PNG", optimize=False)
-                png_bytes = buf.getvalue()
+                png_bytes = await asyncio.to_thread(self._rgb_to_png, out, fw, fh, stride)
 
                 with open(screenshot_path, "wb") as f:
                     f.write(png_bytes)
                 base64_data = base64.b64encode(png_bytes).decode("utf-8")
 
-                logger.debug(f"Screenshot saved via Pillow ({len(png_bytes)} bytes) on attempt {attempt}")
+                logger.debug(f"Screenshot saved without pngenc ({len(png_bytes)} bytes) on attempt {attempt}")
                 return {"path": screenshot_path, "base64": base64_data}
 
         logger.error(f"Screenshot capture failed after {attempt} attempt(s)")
@@ -2558,6 +2553,29 @@ class Plugin:
         if head[:8] != b"\x89PNG\r\n\x1a\n":
             return 0, 0
         return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+
+    @staticmethod
+    def _rgb_stddev(frame):
+        """Largest spread of the three colour channels, from every 31st pixel."""
+        worst = 0.0
+        for channel in range(3):
+            values = frame[channel::93]
+            mean = sum(values) / len(values)
+            worst = max(worst, (sum(v * v for v in values) / len(values) - mean * mean) ** 0.5)
+        return worst
+
+    @staticmethod
+    def _rgb_to_png(frame, width, height, stride):
+        """PNG from raw RGB rows. Pillow is built for the plugin's own Python 3.13
+        and does not load in Decky's."""
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+        rows = b"".join(b"\0" + frame[y * stride:y * stride + width * 3] for y in range(height))
+        return (b"\x89PNG\r\n\x1a\n"
+                + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(rows, 1))
+                + chunk(b"IEND", b""))
 
     @staticmethod
     def _png_has_content(path):
