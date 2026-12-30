@@ -361,8 +361,8 @@ export const TabDictionary: VFC = () => {
                 </PanelSectionRow>
                 <PanelSectionRow>
                     <ToggleField
-                        label="Furigana on original text"
-                        description="Readings above kanji when the overlay shows the original text. Picked from the dictionary, so a word with several readings or a name can be read wrong"
+                        label="Furigana"
+                        description="Readings above kanji in the original text, on the overlay and at the top of the dictionary popup. Picked from the dictionary, so a word with several readings or a name can be read wrong"
                         checked={furigana}
                         onChange={(value) => { setFurigana(value); setShowFurigana(value); }}
                     />

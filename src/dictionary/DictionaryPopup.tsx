@@ -11,6 +11,7 @@ import type { NavButton } from "../Input";
 import { Glossary } from "./StructuredContent";
 import { PitchGraph } from "./PitchAccent";
 import { getShowRomaji, toRomaji } from "./romaji";
+import { FuriganaSegments, annotateTexts, getShowFurigana, hasKanji } from "./furigana";
 import { isIncognito } from "../incognito";
 import { Bookmark, DictionaryDefinition, DictionaryEntry, DictionaryJobStatus, DictionaryTag, LookupResult, bookmarkKey, progressFill } from "./types";
 
@@ -307,6 +308,27 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
     if (current.kind === 'scan') lastScanOffset.current = current.offset;
     const chars = useMemo(() => Array.from(text), [text]);
 
+    // Furigana for the whole text strip: undefined until known, null when there are none.
+    // Asked for once the first lookup is back, so they never hold up the definitions
+    const [furigana, setFurigana] = useState<FuriganaSegments | null | undefined>(
+        () => (getShowFurigana() && hasKanji(text) ? undefined : null));
+    const canAnnotate = result !== null && result.success && result.hasDictionaries !== false;
+    useEffect(() => {
+        if (!canAnnotate || !getShowFurigana() || !hasKanji(text)) return;
+        let cancelled = false;
+        annotateTexts([text]).then(results => {
+            if (cancelled) return;
+            const segments = results?.[0];
+            // Segments that do not spell the text would shift every tap
+            const usable = segments?.some(([, ruby]) => ruby) && segments.map(([s]) => s).join('') === text;
+            setFurigana(usable ? segments! : null);
+        });
+        return () => { cancelled = true; };
+    }, [text, canAnnotate]);
+    // Room for the readings is kept from the start, so the popup does not jump when
+    // they arrive; given up when there will be none
+    const rubyRoom = !!furigana || (furigana === undefined && (result === null || canAnnotate));
+
     const runLookup = useCallback(async (item: HistoryItem) => {
         const id = ++requestId.current;
         setLoading(true);
@@ -552,6 +574,62 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
         handleNav: (button: NavButton) => navRef.current(button),
     }), []);
 
+    const scanFromTap = (offset: number) => {
+        wordTrail.current = [];
+        pendingRight.current = 0;
+        scanAt(offset);
+    };
+
+    const isHighlighted = (i: number) => i >= highlightStart && i < highlightEnd;
+    // One rounded block per word: round only its outer corners
+    const highlightStyle = (start: number, end: number): CSSProperties => {
+        const l = start === highlightStart ? 4 : 0;
+        const r = end === highlightEnd ? 4 : 0;
+        return { background: 'rgba(255, 193, 7, 0.45)', borderRadius: `${l}px ${r}px ${r}px ${l}px` };
+    };
+
+    const renderChar = (i: number, highlight: boolean) => {
+        if (chars[i] === '\n') return <br key={i} />;
+        return (
+            <span
+                key={i}
+                ref={i === cursor ? cursorRef : undefined}
+                onClick={() => scanFromTap(i)}
+                style={{
+                    cursor: 'pointer',
+                    // Scrolling to the cursor brings its reading into view too
+                    scrollMarginTop: rubyRoom ? '14px' : undefined,
+                    borderRadius: '3px',
+                    boxShadow: i === cursor && !isHighlighted(i) ? 'inset 0 -2px 0 #ffc107' : undefined,
+                    ...(highlight && isHighlighted(i) ? highlightStyle(i, i + 1) : {}),
+                }}
+            >
+                {chars[i]}
+            </span>
+        );
+    };
+
+    // The text, one tappable character at a time, under its readings
+    const renderStrip = () => {
+        let next = 0;
+        return (furigana ?? [[text, '']]).map(([segment, ruby]) => {
+            const start = next;
+            const end = next += Array.from(segment).length;
+            // A reading wider than its kanji spreads them out: highlight the whole
+            // block then, so there are no gaps in it
+            const whole = !!ruby && isHighlighted(start) && isHighlighted(end - 1);
+            const content = chars.slice(start, end).map((_, i) => renderChar(start + i, !whole));
+            if (!ruby) return content;
+            return (
+                <ruby key={`r${start}`} style={whole ? highlightStyle(start, end) : undefined}>
+                    {content}
+                    <rt onClick={() => scanFromTap(start)}
+                        style={{ fontSize: '11px', lineHeight: 1, opacity: 0.85, cursor: 'pointer' }}>{ruby}</rt>
+                </ruby>
+            );
+        });
+    };
+
     return (
         <div
             onClick={(e) => e.stopPropagation()}
@@ -582,37 +660,14 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
                 padding: '10px 12px 8px',
                 flexShrink: 0,
                 fontSize: '22px',
-                lineHeight: '1.45',
+                lineHeight: rubyRoom ? '1.8' : '1.45',
                 maxHeight: '30vh',
                 overflowY: 'auto',
                 background: 'rgba(255,255,255,0.05)',
                 borderBottom: '1px solid rgba(255,255,255,0.12)',
                 wordBreak: 'break-all',
             }}>
-                {Array.from(text).map((ch, i) => {
-                    if (ch === '\n') return <br key={i} />;
-                    const highlighted = i >= highlightStart && i < highlightEnd;
-                    // One rounded block per word: round only its outer corners
-                    const first = i === highlightStart;
-                    const last = i === highlightEnd - 1;
-                    return (
-                        <span
-                            key={i}
-                            ref={i === cursor ? cursorRef : undefined}
-                            onClick={() => { wordTrail.current = []; pendingRight.current = 0; scanAt(i); }}
-                            style={{
-                                cursor: 'pointer',
-                                borderRadius: highlighted
-                                    ? `${first ? 4 : 0}px ${last ? 4 : 0}px ${last ? 4 : 0}px ${first ? 4 : 0}px`
-                                    : '3px',
-                                background: highlighted ? 'rgba(255, 193, 7, 0.45)' : undefined,
-                                boxShadow: i === cursor && !highlighted ? 'inset 0 -2px 0 #ffc107' : undefined,
-                            }}
-                        >
-                            {ch}
-                        </span>
-                    );
-                })}
+                {renderStrip()}
             </div>
 
             {/* Actions */}
