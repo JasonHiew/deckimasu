@@ -1,6 +1,6 @@
 // Overlay.tsx - Handles overlay components and UI
 
-import { VFC, useEffect, useState, useRef, useCallback, useMemo } from "react";
+import { VFC, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from "react";
 import { TranslatedRegion } from "./TextTranslator";
 import { logger } from "./Logger";
 import { useIncognito } from "./incognito";
@@ -488,6 +488,24 @@ function firstJapaneseOffset(text: string): number {
     return i === -1 ? 0 : i;
 }
 
+// Where the controller hint sits. The top place is below the row of buttons there
+type HintPlace = 'bottom' | 'top' | 'hidden';
+const HINT_BOTTOM = 20;
+const HINT_TOP = 60;
+
+// Keeps the hint off the picked box. It stays where it is until it would cover
+// the box, so it does not jump back and forth while stepping through boxes
+function placeHint(current: HintPlace, box: DOMRect, hint: DOMRect, viewportHeight: number): HintPlace {
+    const covers = (place: HintPlace) => {
+        const top = place === 'top' ? HINT_TOP : viewportHeight - HINT_BOTTOM - hint.height;
+        const margin = 4; // the box's outline, and a little air
+        return box.left < hint.right + margin && box.right > hint.left - margin
+            && box.top < top + hint.height + margin && box.bottom > top - margin;
+    };
+    const places: HintPlace[] = current === 'top' ? ['top', 'bottom'] : ['bottom', 'top'];
+    return places.find(place => !covers(place)) ?? 'hidden';
+}
+
 // Overlay component to display translated text
 export const TranslatedTextOverlay: VFC<{
     visible: boolean,
@@ -550,6 +568,25 @@ export const TranslatedTextOverlay: VFC<{
 
     // Box picked with the D-pad (opened with A)
     const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+
+    // The controller hint gives way to the picked box. Measured after every render,
+    // since the box also changes size with R1 or when its furigana arrive, and before
+    // the browser paints, so the hint is never seen on top of the box
+    const [hintPlace, setHintPlace] = useState<HintPlace>('bottom');
+    const selectedBoxRef = useRef<HTMLDivElement>(null);
+    const hintRef = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+        if (selectedIndex === null) {
+            setHintPlace('bottom');
+        } else if (selectedBoxRef.current && hintRef.current) {
+            setHintPlace(placeHint(
+                hintPlace,
+                selectedBoxRef.current.getBoundingClientRect(),
+                hintRef.current.getBoundingClientRect(),
+                overlayWindow().innerHeight,
+            ));
+        }
+    });
 
     // A new capture (or dismissing the overlay) closes the popup
     useEffect(() => {
@@ -915,6 +952,7 @@ export const TranslatedTextOverlay: VFC<{
                             return (
                                 <div
                                     key={index}
+                                    ref={selectedIndex === index ? selectedBoxRef : undefined}
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         openLookup(index, e.clientX, e.clientY);
@@ -1081,9 +1119,10 @@ export const TranslatedTextOverlay: VFC<{
 
             {/* Controller hint while a box is picked with the D-pad */}
             {!lookup && selectedIndex !== null && !loading && translationsVisible && (
-                <div style={{
+                <div ref={hintRef} style={{
                     position: 'fixed',
-                    bottom: '20px',
+                    ...(hintPlace === 'top' ? { top: `${HINT_TOP}px` } : { bottom: `${HINT_BOTTOM}px` }),
+                    visibility: hintPlace === 'hidden' ? 'hidden' : undefined,
                     left: '50%',
                     transform: 'translateX(-50%)',
                     background: 'rgba(0, 0, 0, 0.75)',
