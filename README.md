@@ -15,7 +15,7 @@ Decky Translator is a [Decky Loader](https://github.com/SteamDeckHomebrew/decky-
 - **Bookmarks.** ☆ Save a word (or press A) to look it up later. The Bookmarks tab reopens it in the sentence it came from, and lets you add a note, mark it looked up and delete it.
 - **Send to phone with ntfy.** Send a whole text box, or just one word in its dictionary form. Tapping a word notification opens it in a phone dictionary such as Shirabe Jisho.
 - **Cached translations open in the dictionary.** Translation → View Cached Translations: tap an entry or press A to look up words in its original text.
-- **Furigana on the original text.** Show Original puts readings above the kanji, picked from the installed dictionaries (Dictionary → Learning Aids).
+- **Furigana on the original text.** Show Original and the dictionary popup put readings above the kanji, picked from the installed dictionaries (Dictionary → Learning Aids).
 - **Live subtitles (opt-in, heavy).** Translates the screen every few seconds while you play and draws the translations over the game, which keeps the controller. See [Memory and battery](#memory-and-battery).
 - **Fast offline Japanese → English** with [quickmt ja-en](https://huggingface.co/quickmt/quickmt-ja-en): no web service, so no rate limits, and quick enough for Live subtitles.
 - **Incognito mode.** Nothing about what you read is written to the Deck: new translations stay in memory, caption text stays out of the logs, and saving a bookmark asks twice.

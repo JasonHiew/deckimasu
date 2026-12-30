@@ -7,7 +7,7 @@ import { useIncognito } from "./incognito";
 import { buildTranslatedFontFamily, ensureFontLoaded, resolveFontStyleCSS } from "./fonts";
 import type { FontStyleOption } from "./fonts";
 import { DictionaryPopup, DictionaryPopupHandle } from "./dictionary/DictionaryPopup";
-import { FuriganaSegments, annotateTexts, getShowFurigana } from "./dictionary/furigana";
+import { FuriganaSegments, annotateTexts, getShowFurigana, hasKanji } from "./dictionary/furigana";
 import type { NavButton } from "./Input";
 import { CompositionRequest, UIComposition } from "./composition";
 
@@ -545,7 +545,7 @@ export const TranslatedTextOverlay: VFC<{
     useEffect(() => {
         if (!getShowFurigana()) return;
         const wanted = Array.from(new Set(regions
-            .filter(r => (showOriginalText || !r.translatedText) && /[\u4e00-\u9fff\u3400-\u4dbf\u3005]/.test(r.text))
+            .filter(r => (showOriginalText || !r.translatedText) && hasKanji(r.text))
             .map(r => r.text)
             .filter(t => !(t in furigana))));
         if (wanted.length === 0) return;
