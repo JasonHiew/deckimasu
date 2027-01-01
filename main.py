@@ -1722,6 +1722,8 @@ class Plugin:
                 self._quick_toggle_enabled = value
             elif key == "font_scale":
                 pass  # frontend-only, just persist to settings file
+            elif key == "min_text_size":
+                pass  # frontend-only, just persist to settings file
             elif key == "grouping_power":
                 pass  # frontend-only, just persist to settings file
             elif key == "hide_identical_translations":
@@ -1845,6 +1847,7 @@ class Plugin:
                 "quick_toggle_enabled": self._settings.get_setting("quick_toggle_enabled", False),
                 "debug_mode": self._settings.get_setting("debug_mode", False),
                 "font_scale": self._settings.get_setting("font_scale", 1.0),
+                "min_text_size": self._settings.get_setting("min_text_size", 0),
                 "grouping_power": self._settings.get_setting("grouping_power", 0.25),
                 "translated_text_alignment": self._settings.get_setting("translated_text_alignment", "center"),
                 "translated_text_font_family": self._settings.get_setting("translated_text_font_family", ""),

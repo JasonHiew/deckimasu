@@ -76,7 +76,7 @@ On first install Decky downloads the plugin's Python dependencies (about 180 MB)
 ## Using it
 
 1. Open the plugin and press **Translate**, or hold **L4** for a quick translation. Hold L4 again to close the overlay. The button can be changed in the Controls tab.
-2. Tap a text box on the overlay, or pick it with the D-pad and press A, to open it in the dictionary.
+2. Tap a text box on the overlay, or pick it with the D-pad and press A, to open it in the dictionary. Where boxes would cover each other's text, they are moved apart a little or made smaller.
 3. In the dictionary, tap any character to look up the longest word starting there.
 
 ## Dictionary
@@ -320,7 +320,7 @@ Gemini Vision uses a separate key from Google Cloud — it comes from Google AI 
 Try triggering translation again. If persistent, reboot your Steam Deck
 
 ### Translated text is too small
-Try increasing the "Font Scaling" option in plugin settings
+Set "Minimum Text Size" in the Controls tab: smaller text is enlarged to that size. "Font Scaling" there enlarges all text, for example on a large external monitor
 
 ### Plugin says I'm using a wrong API key
 Double-check that you entered it correctly. If the issue persists, please raise an issue - let's investigate it together

@@ -128,6 +128,16 @@ const translatedTextAlignmentOptions = [
     { label: "Stretch", data: 'justify' }
 ];
 
+// Pixels on the Steam Deck's 1280x800 screen
+const minTextSizeOptions = [
+    { label: "Match the game's text", data: 0 },
+    { label: "Small (16 px)", data: 16 },
+    { label: "Medium (20 px)", data: 20 },
+    { label: "Large (24 px)", data: 24 },
+    { label: "Very large (28 px)", data: 28 },
+    { label: "Huge (32 px)", data: 32 }
+];
+
 const fontStyleLabels: Record<string, string> = {
     normal: 'Normal',
     bold: 'Bold',
@@ -246,6 +256,17 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                             const rounded = Math.round(value * 10) / 10;
                             updateSetting('fontScale', rounded, 'Font scale');
                         }}
+                    />
+                </PanelSectionRow>
+
+                <PanelSectionRow>
+                    <DropdownItem
+                        layout="below"
+                        label="Minimum Text Size"
+                        description="Text smaller than this is enlarged, and larger text stays as it is. Applies to translations, original text and live subtitles. Where boxes have no room, text can still be smaller until you pick the box"
+                        rgOptions={minTextSizeOptions}
+                        selectedOption={settings.minTextSize}
+                        onChange={(option) => updateSetting('minTextSize', option.data, 'Minimum text size')}
                     />
                 </PanelSectionRow>
 
