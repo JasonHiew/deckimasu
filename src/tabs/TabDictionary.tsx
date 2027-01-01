@@ -407,7 +407,7 @@ export const TabDictionary: VFC = () => {
             {state?.attribution && (
                 <PanelSection title="Credits">
                     <PanelSectionRow>
-                        <Field description={state.attribution} />
+                        <Field focusable description={state.attribution} />
                     </PanelSectionRow>
                 </PanelSection>
             )}
