@@ -22,6 +22,16 @@ export interface DrawnLabel {
     block: Box;
 }
 
+export interface Label {
+    /** The box of the game's text, on screen */
+    game: Box;
+    /** The size it is drawn with at scale 1 */
+    fontSize: number;
+    /** The sizes it may shrink to where there is no room: the last only if it still does not fit */
+    preferredSize: number;
+    smallestSize: number;
+}
+
 /** Where a label goes instead */
 export interface LabelFit {
     frame: Box;
@@ -33,12 +43,13 @@ export interface LabelFit {
     layer: number;
 }
 
-const SMALLEST_FONT = 11; // px; text that is smaller already is not made any smaller
-const SMALLEST_SCALE = 0.6; // of the size that fills the game's box, without Font Scaling
 const SCALE_STEP = 0.92;
 const TOLERANCE = 1;
 const SIDE_GAP = 2; // kept free left and right of a text
-const ROUNDS = 60;
+const ROUNDS = 40;
+
+/** One pixel of the Deck's own 1280x800 screen, in the pixels of this one */
+export const screenUnit = (width: number, height: number): number => Math.min(width / 1280, height / 800);
 
 const overlap = (a: Box, b: Box) => ({
     x: Math.min(a.right, b.right) - Math.max(a.left, b.left),
@@ -65,72 +76,76 @@ function arrangement(a: Box, b: Box, aFirst: boolean): { axis: 'x' | 'y'; sign: 
 
 // Moves texts apart, each at most as far as its limit and not off the screen
 function moveApart(game: Box[], texts: Box[], limits: number[], width: number, height: number): { x: number; y: number }[] {
-    const offsets = texts.map(() => ({ x: 0, y: 0 }));
     const bounds = texts.map((t, i) => ({
         x: [Math.max(-limits[i], Math.min(0, -t.left)), Math.min(limits[i], Math.max(0, width - t.right))],
         y: [Math.max(-limits[i], Math.min(0, -t.top)), Math.min(limits[i], Math.max(0, height - t.bottom))],
+    }));
+    // Starting inside the screen
+    const offsets = texts.map((t, i) => ({
+        x: clamp(Math.min(0, width - t.right) || Math.max(0, -t.left), -limits[i], limits[i]),
+        y: clamp(Math.min(0, height - t.bottom) || Math.max(0, -t.top), -limits[i], limits[i]),
     }));
     const pairs: { i: number; j: number; axis: 'x' | 'y'; sign: number }[] = [];
     texts.forEach((a, i) => texts.forEach((b, j) => {
         const reach = limits[i] + limits[j] + SIDE_GAP * 2;
         if (i < j && covers(grown(a, reach, reach), b)) pairs.push({ i, j, ...arrangement(game[i], game[j], i < j) });
     }));
+    const push = (k: number, axis: 'x' | 'y', by: number) => {
+        const from = offsets[k][axis];
+        offsets[k][axis] = clamp(from + by, bounds[k][axis][0], bounds[k][axis][1]);
+        return Math.abs(offsets[k][axis] - from);
+    };
     for (let round = 0; round < ROUNDS; round++) {
-        let changed = false;
+        let most = 0;
         for (const { i, j, axis, sign } of pairs) {
-            const o = overlap(
-                grown(moved(texts[i], offsets[i].x, offsets[i].y), SIDE_GAP),
-                grown(moved(texts[j], offsets[j].x, offsets[j].y), SIDE_GAP),
-            );
-            if (o.x <= 0.5 || o.y <= 0.5) continue;
-            const push = (k: number, by: number) => {
-                const [min, max] = bounds[k][axis];
-                const from = offsets[k][axis];
-                offsets[k][axis] = clamp(from + by, min, max);
-                return Math.abs(offsets[k][axis] - from);
-            };
+            const a = texts[i], b = texts[j], p = offsets[i], q = offsets[j];
+            const x = Math.min(a.right + p.x, b.right + q.x) - Math.max(a.left + p.x, b.left + q.x) + SIDE_GAP * 2;
+            if (x <= 0.5) continue;
+            const y = Math.min(a.bottom + p.y, b.bottom + q.y) - Math.max(a.top + p.y, b.top + q.y);
+            if (y <= 0.5) continue;
+            const depth = axis === 'x' ? x : y;
             // What one cannot give way, the other does
-            const byI = push(i, -sign * o[axis] / 2);
-            const byJ = push(j, sign * (o[axis] - byI));
-            const rest = o[axis] - byI - byJ;
-            if (rest > 0.01) push(i, -sign * rest);
-            if (byI + byJ > 0.01) changed = true;
+            const byI = push(i, axis, -sign * depth / 2);
+            const byJ = push(j, axis, sign * (depth - byI));
+            const rest = depth - byI - byJ;
+            if (rest > 0.01) push(i, axis, -sign * rest);
+            most = Math.max(most, byI + byJ);
         }
-        if (!changed) break;
+        if (most < 0.1) break;
     }
     return offsets;
 }
 
 /**
  * Places for the labels where none covers another one's text, as far as there is room,
- * or null when nothing is covered and they can stay as they are.
- * @param game the boxes of the game's text, on screen
- * @param fontSizes font sizes the labels are drawn with at scale 1
- * @param fontScale the Font Scaling those sizes include
- * @param measure how a label is drawn with its font size multiplied by scale
+ * or null when nothing is covered or off the screen and they can stay as they are.
+ * @param measure how labels are drawn with their font sizes multiplied by scales (by index), all at
+ *   once: the browser lays out the page again for every change that is measured
  */
 export function separateLabels(
-    game: Box[],
-    fontSizes: number[],
-    fontScale: number,
+    labels: Label[],
     width: number,
     height: number,
-    measure: (index: number, scale: number) => DrawnLabel,
+    measure: (indexes: number[], scales: number[]) => DrawnLabel[],
 ): LabelFit[] | null {
-    const natural = game.map((_, i) => measure(i, 1));
+    const game = labels.map(label => label.game);
+    const scales = game.map(() => 1);
+    const natural = measure(game.map((_, i) => i), scales);
     const isCovered = natural.some((a, i) => natural.some((b, j) => i !== j && covers(a.frame, b.text)));
-    if (!isCovered) return null;
+    const isOutside = natural.some(({ text: t }) =>
+        t.left < -TOLERANCE || t.top < -TOLERANCE || t.right > width + TOLERANCE || t.bottom > height + TOLERANCE);
+    if (!isCovered && !isOutside) return null;
 
     // Half a line, so a text stays where it is in the game. A line and a half only for
     // texts that are still covered at their smallest
-    let limits = fontSizes.map(size => clamp(size * 0.5, 6, 16));
-    const farLimits = fontSizes.map(size => clamp(size * 1.5, 12, 40));
-    const scales = game.map(() => 1);
+    const near = labels.map(({ fontSize }) => clamp(fontSize * 0.5, 6, 16));
+    const far = labels.map(({ fontSize }) => clamp(fontSize * 1.5, 12, 40));
+    const preferred = labels.map(label => label.preferredSize);
+    const smallest = labels.map(label => label.smallestSize);
+    const stages = [{ limits: near, floor: preferred }, { limits: far, floor: preferred }, { limits: far, floor: smallest }];
+    let stage = 0;
     const drawn = [...natural];
-    const canShrink = (i: number) => {
-        const next = scales[i] * SCALE_STEP;
-        return next >= SMALLEST_SCALE / fontScale && fontSizes[i] * next >= SMALLEST_FONT;
-    };
+    const canShrink = (i: number) => labels[i].fontSize * scales[i] * SCALE_STEP >= stages[stage].floor[i];
     const overflows = (i: number) => {
         const t = drawn[i].text;
         const g = grown(game[i], TOLERANCE * 2, TOLERANCE * 2);
@@ -141,7 +156,7 @@ export function separateLabels(
     let texts: Box[];
     let left: [number, number][];
     for (;;) {
-        offsets = moveApart(game, drawn.map(d => d.text), limits, width, height);
+        offsets = moveApart(game, drawn.map(d => d.text), stages[stage].limits, width, height);
         texts = drawn.map((d, i) => moved(d.text, offsets[i].x, offsets[i].y));
         left = [];
         texts.forEach((a, i) => texts.forEach((b, j) => { if (i < j && covers(a, b)) left.push([i, j]); }));
@@ -154,14 +169,13 @@ export function separateLabels(
             (outgrown.length > 0 ? outgrown : able).forEach(i => shrink.add(i));
         }
         if (shrink.size === 0) {
-            if (left.length === 0 || limits === farLimits) break;
-            limits = farLimits;
+            if (left.length === 0 || stage === stages.length - 1) break;
+            stage++;
             continue;
         }
-        shrink.forEach(i => {
-            scales[i] *= SCALE_STEP;
-            drawn[i] = measure(i, scales[i]);
-        });
+        shrink.forEach(i => { scales[i] *= SCALE_STEP; });
+        const shrunk = [...shrink];
+        measure(shrunk, scales).forEach((label, k) => { drawn[shrunk[k]] = label; });
     }
 
     // Boxes still cover the game's own text. One above another ends before the text of

@@ -8,6 +8,7 @@ import { VFC, useEffect, useRef, useState } from "react";
 import { TranslatedRegion } from "./TextTranslator";
 import type { TextRegion } from "./TextRecognizer";
 import { CompositionRequest, ImageState, UIComposition } from "./Overlay";
+import { screenUnit } from "./overlayLayout";
 import { buildTranslatedFontFamily, ensureFontLoaded, resolveFontStyleCSS } from "./fonts";
 
 type Listener = () => void;
@@ -182,6 +183,7 @@ export const LiveLabels: VFC<{ live: LiveState; imageState: ImageState }> = ({ l
     const offsetX = (viewWidth - live.frameWidth * scale) / 2;
     const offsetY = (viewHeight - live.frameHeight * scale) / 2;
     const fontScale = imageState.getFontScale();
+    const minFontSize = imageState.getMinTextSize() * screenUnit(viewWidth, viewHeight);
     const fontFamily = buildTranslatedFontFamily(imageState.getTranslatedTextFontFamily());
 
     return (
@@ -195,7 +197,7 @@ export const LiveLabels: VFC<{ live: LiveState; imageState: ImageState }> = ({ l
                 // Sized from the line height of the text it covers, not by fitting
                 // (longer) English into the Japanese box, which hit the 7 px floor
                 const lines = Math.max(1, region.text.split(/\n/).length);
-                const fontSize = Math.max(9, Math.min(24, (boxHeight / lines) * 0.8 * fontScale));
+                const fontSize = Math.max(9, minFontSize, Math.min(24, (boxHeight / lines) * 0.8 * fontScale));
                 // A lane centred on the box, kept on screen; the label is as wide as its text
                 const laneWidth = Math.min(viewWidth * 0.9, Math.max(boxWidth * 1.6, 260));
                 const laneLeft = Math.max(4, Math.min(boxLeft + boxWidth / 2 - laneWidth / 2, viewWidth - laneWidth - 4));

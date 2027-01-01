@@ -32,6 +32,7 @@ export interface Settings {
     geminiModel: string; // Gemini model to use
     debugMode: boolean; // Debug mode for verbose console logging
     fontScale: number; // Overlay font scale multiplier for external monitors
+    minTextSize: number; // Smallest overlay text in pixels of a 1280x800 screen; 0 matches the game's text
     groupingPower: number; // Text grouping aggressiveness (0.25 normal - 1.0 huge)
     translatedTextAlignment: 'left' | 'right' | 'center' | 'justify';
     translatedTextFontFamily: string;
@@ -82,6 +83,7 @@ const initialSettings: Settings = {
     geminiModel: "gemini-3.5-flash-lite", // Default Gemini model
     debugMode: false, // Debug mode off by default
     fontScale: 1.0,
+    minTextSize: 0,
     groupingPower: 0.25,
     translatedTextAlignment: 'center',
     translatedTextFontFamily: '',
@@ -167,6 +169,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     geminiModel: serverSettings.gemini_model || "gemini-3.5-flash-lite",
                     debugMode: serverSettings.debug_mode || false,
                     fontScale: serverSettings.font_scale ?? 1.0,
+                    minTextSize: serverSettings.min_text_size ?? 0,
                     groupingPower: serverSettings.grouping_power ?? 0.25,
                     translatedTextAlignment: serverSettings.translated_text_alignment ?? 'center',
                     translatedTextFontFamily: serverSettings.translated_text_font_family ?? '',
@@ -207,6 +210,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 logic.setHasGeminiApiKey(!!serverSettings.gemini_api_key);
 
                 logic.setFontScale(serverSettings.font_scale ?? 1.0);
+                logic.setMinTextSize(serverSettings.min_text_size ?? 0);
                 logic.setGroupingPower(serverSettings.grouping_power ?? 0.25);
                 logic.setTranslatedTextAlignment(serverSettings.translated_text_alignment ?? 'center');
                 logic.setTranslatedTextFontFamily(serverSettings.translated_text_font_family ?? '');
@@ -267,6 +271,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 geminiModel: 'gemini_model',
                 debugMode: 'debug_mode',
                 fontScale: 'font_scale',
+                minTextSize: 'min_text_size',
                 groupingPower: 'grouping_power',
                 translatedTextAlignment: 'translated_text_alignment',
                 translatedTextFontFamily: 'translated_text_font_family',
@@ -324,6 +329,9 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     break;
                 case 'fontScale':
                     logic.setFontScale(value);
+                    break;
+                case 'minTextSize':
+                    logic.setMinTextSize(value);
                     break;
                 case 'groupingPower':
                     logic.setGroupingPower(value);

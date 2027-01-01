@@ -667,6 +667,10 @@ export class GameTranslatorLogic {
         this.imageState.setFontScale(scale);
     }
 
+    setMinTextSize = (size: number): void => {
+        this.imageState.setMinTextSize(size);
+    }
+
     setAllowLabelGrowth = (allow: boolean): void => {
         this.imageState.setAllowLabelGrowth(allow);
     }

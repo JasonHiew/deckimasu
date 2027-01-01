@@ -1,6 +1,6 @@
 // Overlay.tsx - Handles overlay components and UI
 
-import { VFC, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from "react";
+import { CSSProperties, ReactNode, VFC, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from "react";
 import { TranslatedRegion } from "./TextTranslator";
 import { logger } from "./Logger";
 import { useIncognito } from "./incognito";
@@ -11,7 +11,8 @@ import { FuriganaSegments, annotateTexts, getShowFurigana, hasKanji } from "./di
 import type { NavButton } from "./Input";
 import { CompositionRequest, UIComposition } from "./composition";
 import { firstBox, linkBoxes } from "./overlayNavigation";
-import { Box, LabelFit, separateLabels } from "./overlayLayout";
+import { PromptPlace, placePrompts } from "./overlayPrompts";
+import { Label, Box, LabelFit, screenUnit, separateLabels } from "./overlayLayout";
 
 export { CompositionRequest, UIComposition };
 
@@ -29,17 +30,18 @@ export class ImageState {
     private loadingIndicatorTimer: ReturnType<typeof setTimeout> | null = null; // Timer for delayed indicator
     private translationsVisible = true; // New property to track translation visibility
     private fontScale = 1.0;
+    private minTextSize = 0;
     private allowLabelGrowth = false;
     private translatedTextAlignment: HorizontalTextAlignment = 'center';
     private translatedTextFontFamily = "";
     private translatedTextFontStyle: FontStyleOption = 'normal';
-    private onStateChangedListeners: Array<(visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption) => void> = [];
+    private onStateChangedListeners: Array<(visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, minTextSize: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption) => void> = [];
 
-    onStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption) => void): void {
+    onStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, minTextSize: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption) => void): void {
         this.onStateChangedListeners.push(callback);
     }
 
-    offStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption) => void): void {
+    offStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, minTextSize: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption) => void): void {
         const index = this.onStateChangedListeners.indexOf(callback);
         if (index !== -1) {
             this.onStateChangedListeners.splice(index, 1);
@@ -111,6 +113,15 @@ export class ImageState {
 
     getFontScale(): number {
         return this.fontScale;
+    }
+
+    setMinTextSize(size: number): void {
+        this.minTextSize = size;
+        this.notifyListeners();
+    }
+
+    getMinTextSize(): number {
+        return this.minTextSize;
     }
 
     setAllowLabelGrowth(allow: boolean): void {
@@ -244,7 +255,7 @@ export class ImageState {
 
     private notifyListeners(): void {
         for (const callback of this.onStateChangedListeners) {
-            callback(this.visible, this.imageData, this.translatedRegions, this.loading, this.processingStep, this.processingDetail, this.processingIsError, this.translationsVisible, this.fontScale, this.allowLabelGrowth, this.translatedTextAlignment, this.translatedTextFontFamily, this.translatedTextFontStyle);
+            callback(this.visible, this.imageData, this.translatedRegions, this.loading, this.processingStep, this.processingDetail, this.processingIsError, this.translationsVisible, this.fontScale, this.minTextSize, this.allowLabelGrowth, this.translatedTextAlignment, this.translatedTextFontFamily, this.translatedTextFontStyle);
         }
     }
 
@@ -397,6 +408,38 @@ function calculateOriginalFontSize(region: TranslatedRegion, scalingFactor: numb
     return Math.max(7, Math.min(fontSize, 64));
 }
 
+// Like textWidthEm, but rather too wide than too narrow: for boxes made to fit a text
+function roomyWidthEm(line: string): number {
+    let em = 0;
+    for (const ch of line) em += FULL_WIDTH.test(ch) || /[MW%@mw—…]/.test(ch) ? 1 : /[A-Z0-9]/.test(ch) ? 0.72 : 0.58;
+    return em;
+}
+
+// Width of a caption's widest line in em, with readings that are wider than their kanji
+function rubyWidthEm(segments: FuriganaSegments): number {
+    let widest = 0;
+    let line = 0;
+    for (const [text, ruby] of segments) {
+        const parts = text.split('\n');
+        parts.forEach((part, i) => {
+            if (i > 0) line = 0;
+            line += Math.max(roomyWidthEm(part), parts.length === 1 ? roomyWidthEm(ruby) / 2 : 0);
+            widest = Math.max(widest, line);
+        });
+    }
+    return widest;
+}
+
+// Widest part of a text that cannot be split over two lines, in em
+function longestWordEm(text: string): number {
+    return Math.max(1, ...text.split(/\s+/).flatMap(word => word.split(FULL_WIDTH)).map(roomyWidthEm));
+}
+
+// Smallest text a label may shrink to next to others, in pixels of the Deck's screen
+const SMALLEST_TEXT = 14;
+// A picked box that had to get smaller than this is shown at its full size
+const COMFORTABLE_TEXT = 18;
+
 // Vertical (tategaki) text, in one or more columns. Its characters are about
 // square, so see which way round the text fills the box that way
 function isVerticalText(region: TranslatedRegion): boolean {
@@ -441,29 +484,41 @@ function estimateCharOffset(region: TranslatedRegion, x: number, y: number): num
     return offset + charIndex;
 }
 
+// The character of a box's text that is drawn nearest to a tap.
+// For boxes that show their original text: exact where it was moved, resized or wrapped
+function drawnCharOffset(label: HTMLElement, x: number, y: number): number {
+    const range = label.ownerDocument.createRange();
+    const walker = label.ownerDocument.createTreeWalker(label, 4 /* NodeFilter.SHOW_TEXT */);
+    let offset = 0;
+    let best = 0;
+    let bestDistance = Infinity;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.parentElement?.closest('rt')) continue;
+        let at = 0;
+        for (const ch of Array.from(node.nodeValue ?? '')) {
+            range.setStart(node, at);
+            range.setEnd(node, at += ch.length);
+            const r = range.getBoundingClientRect();
+            const distance = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
+            if (ch !== '\n' && distance < bestDistance) {
+                bestDistance = distance;
+                best = offset;
+            }
+            offset++;
+        }
+    }
+    return best;
+}
+
 // First character worth looking up when a box is opened from the controller
 function firstJapaneseOffset(text: string): number {
     const i = Array.from(text).findIndex(ch => /[぀-ヿ㐀-鿿豈-﫿ｦ-ﾟ]/.test(ch));
     return i === -1 ? 0 : i;
 }
 
-// Where the controller hint sits. The top place is below the row of buttons there
-type HintPlace = 'bottom' | 'top' | 'hidden';
-const HINT_BOTTOM = 20;
-const HINT_TOP = 60;
-
-// Keeps the hint off the picked box. It stays where it is until it would cover
-// the box, so it does not jump back and forth while stepping through boxes
-function placeHint(current: HintPlace, box: DOMRect, hint: DOMRect, viewportHeight: number): HintPlace {
-    const covers = (place: HintPlace) => {
-        const top = place === 'top' ? HINT_TOP : viewportHeight - HINT_BOTTOM - hint.height;
-        const margin = 4; // the box's outline, and a little air
-        return box.left < hint.right + margin && box.right > hint.left - margin
-            && box.top < top + hint.height + margin && box.bottom > top - margin;
-    };
-    const places: HintPlace[] = current === 'top' ? ['top', 'bottom'] : ['bottom', 'top'];
-    return places.find(place => !covers(place)) ?? 'hidden';
-}
+// How long a prompt waits before it goes back to its own place, so that it stays
+// put while boxes are stepped through quickly
+const PROMPT_RETURN_MS = 700;
 
 // Overlay component to display translated text
 export const TranslatedTextOverlay: VFC<{
@@ -476,6 +531,7 @@ export const TranslatedTextOverlay: VFC<{
     processingIsError: boolean,
     translationsVisible: boolean,
     fontScale: number,
+    minTextSize: number,
     allowLabelGrowth: boolean,
     translatedTextAlignment: HorizontalTextAlignment,
     translatedTextFontFamily: string,
@@ -483,7 +539,7 @@ export const TranslatedTextOverlay: VFC<{
     onSendRegion: (text: string) => void,
     onSendWord: (word: string) => void,
     navSource?: ImageState
-}> = ({ visible, imageData, regions, loading, processingStep, processingDetail, processingIsError, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, translatedTextFontStyle, onSendRegion, onSendWord, navSource }) => {
+}> = ({ visible, imageData, regions, loading, processingStep, processingDetail, processingIsError, translationsVisible, fontScale, minTextSize, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, translatedTextFontStyle, onSendRegion, onSendWord, navSource }) => {
     const incognito = useIncognito();
     // Composition layer is handled by CompositionRequest below -- only mounted when visible
 
@@ -530,24 +586,47 @@ export const TranslatedTextOverlay: VFC<{
     const boxLinks = useMemo(() => linkBoxes(regions.map(r => r.rect)), [regions]);
     const firstIndex = () => firstBox(regions.map(r => r.rect));
 
-    // The controller hint gives way to the picked box. Measured after every render,
-    // since the box also changes size with R1 or when its furigana arrive, and before
-    // the browser paints, so the hint is never seen on top of the box
-    const [hintPlace, setHintPlace] = useState<HintPlace>('bottom');
-    const selectedBoxRef = useRef<HTMLDivElement | null>(null);
-    const hintRef = useRef<HTMLDivElement>(null);
-    useLayoutEffect(() => {
-        if (selectedIndex === null) {
-            setHintPlace('bottom');
-        } else if (selectedBoxRef.current && hintRef.current) {
-            setHintPlace(placeHint(
-                hintPlace,
-                selectedBoxRef.current.getBoundingClientRect(),
-                hintRef.current.getBoundingClientRect(),
-                overlayWindow().innerHeight,
-            ));
+    // Whatever is drawn over the text gives way to the picked box. Measured after every
+    // render, since the box also changes size with R1 or when its furigana arrive
+    const pickedIndex = lookup?.index ?? selectedIndex;
+    const pickedBoxRef = useRef<HTMLDivElement | null>(null);
+    const promptRefs = useRef<Record<string, HTMLDivElement | null>>({});
+    const [promptPlaces, setPromptPlaces] = useState<Record<string, PromptPlace>>({});
+    const arrangePrompts = (canReturn: boolean) => {
+        const homes: Record<string, Box> = {};
+        for (const [name, element] of Object.entries(promptRefs.current)) {
+            if (element) homes[name] = element.getBoundingClientRect();
         }
-    });
+        const picked = pickedIndex !== null && translationsVisible ? pickedBoxRef.current?.getBoundingClientRect() ?? null : null;
+        const { innerWidth, innerHeight } = overlayWindow();
+        const places = placePrompts(homes, picked, innerWidth, innerHeight, canReturn ? {} : promptPlaces);
+        if (JSON.stringify(places) !== JSON.stringify(promptPlaces)) setPromptPlaces(places);
+    };
+    useLayoutEffect(() => arrangePrompts(false));
+    const arrangePromptsRef = useRef(arrangePrompts);
+    arrangePromptsRef.current = arrangePrompts;
+    useEffect(() => {
+        const timer = setTimeout(() => arrangePromptsRef.current(true), PROMPT_RETURN_MS);
+        return () => clearTimeout(timer);
+    }, [pickedIndex, regions, showOriginalText, translationsVisible]);
+
+    // A prompt's own place is an empty element there, and what is seen moves within it
+    const prompt = (name: string, place: CSSProperties, look: CSSProperties, children: ReactNode) => {
+        const at = promptPlaces[name] ?? { x: 0, y: 0 };
+        return (
+            <div key={name} ref={(element) => { promptRefs.current[name] = element; }} style={{ zIndex: 7003, pointerEvents: 'none', ...place }}>
+                <div style={{
+                    pointerEvents: at === 'hidden' ? 'none' : 'auto',
+                    ...look,
+                    opacity: at === 'hidden' ? 0 : 1,
+                    transform: at === 'hidden' ? undefined : `translate(${at.x}px, ${at.y}px)`,
+                    transition: 'transform 0.18s ease-out, opacity 0.18s ease-out',
+                }}>
+                    {children}
+                </div>
+            </div>
+        );
+    };
 
     // Labels that would cover each other's text are moved apart. That takes their drawn
     // size, so they are first drawn in their own place, then measured and placed again
@@ -555,44 +634,46 @@ export const TranslatedTextOverlay: VFC<{
     // changes the labels changes, they are drawn in their own place again
     const [fontsLoaded, setFontsLoaded] = useState(0);
     const layoutKey = useMemo(() => ({}), [
-        regions, showOriginalText, furigana, fontScale, allowLabelGrowth, translatedTextAlignment,
+        regions, showOriginalText, furigana, fontScale, minTextSize, allowLabelGrowth, translatedTextAlignment,
         translatedTextFontFamily, translatedTextFontStyle, imageDimensions, naturalDimensions, fontsLoaded,
     ]);
     const [labelFits, setLabelFits] = useState<{ key: object; fits: LabelFit[] } | null>(null);
-    const drawnLabels = useRef<{ element: HTMLDivElement | null; fontSize: number; game: Box; vertical: boolean; withRuby: boolean }[]>([]);
+    const drawnLabels = useRef<(Label & { element: HTMLDivElement | null; vertical: boolean; withRuby: boolean })[]>([]);
     useLayoutEffect(() => {
         const image = imgRef.current?.getBoundingClientRect();
         const labels = drawnLabels.current.slice(0, regions.length);
-        if (!visible || !translationsVisible || !image || labels.length < 2 || labelFits?.key === layoutKey) return;
+        if (!visible || !translationsVisible || !image || labels.length === 0 || labelFits?.key === layoutKey) return;
         if (labels.some(label => !label?.element)) return;
 
         const place = (r: DOMRect): Box =>
             ({ left: r.left - image.left, top: r.top - image.top, right: r.right - image.left, bottom: r.bottom - image.top });
+        const measureLabel = ({ element, fontSize, vertical, withRuby }: typeof labels[number], scale: number) => {
+            const inner = element!.firstElementChild!;
+            const range = inner.ownerDocument.createRange();
+            range.selectNodeContents(inner);
+            const frame = place(element!.getBoundingClientRect());
+            const block = place(inner.getBoundingClientRect());
+            const characters = place(range.getBoundingClientRect());
+            // Half of the line spacing is empty above the first line, half below the last
+            const spacing = withRuby ? 0 : fontSize * scale * 0.07;
+            const text = vertical
+                ? { ...characters, left: block.left + spacing, right: block.right - spacing }
+                : { ...characters, top: block.top + spacing, bottom: block.bottom - spacing };
+            return { frame, block, text };
+        };
+        const drawnSizes = labels.map(label => label.element!.style.fontSize);
         const fits = separateLabels(
-            labels.map(label => label.game),
-            labels.map(label => label.fontSize),
-            fontScale,
+            labels,
             image.width,
             image.height,
-            (index, scale) => {
-                const { element, fontSize, vertical, withRuby } = labels[index];
-                const drawnSize = element!.style.fontSize;
-                if (scale !== 1) element!.style.fontSize = `${fontSize * scale}px`;
-                const inner = element!.firstElementChild!;
-                const range = inner.ownerDocument.createRange();
-                range.selectNodeContents(inner);
-                const frame = place(element!.getBoundingClientRect());
-                const block = place(inner.getBoundingClientRect());
-                const characters = place(range.getBoundingClientRect());
-                element!.style.fontSize = drawnSize;
-                // Half of the line spacing is empty above the first line, half below the last
-                const spacing = withRuby ? 0 : fontSize * scale * 0.07;
-                const text = vertical
-                    ? { ...characters, left: block.left + spacing, right: block.right - spacing }
-                    : { ...characters, top: block.top + spacing, bottom: block.bottom - spacing };
-                return { frame, block, text };
+            (indexes, scales) => {
+                for (const i of indexes) {
+                    if (scales[i] !== 1) labels[i].element!.style.fontSize = `${labels[i].fontSize * scales[i]}px`;
+                }
+                return indexes.map(i => measureLabel(labels[i], scales[i]));
             },
         );
+        labels.forEach((label, i) => { label.element!.style.fontSize = drawnSizes[i]; });
         setLabelFits({ key: layoutKey, fits: fits ?? [] });
     }, [layoutKey, visible, translationsVisible]);
 
@@ -711,10 +792,12 @@ export const TranslatedTextOverlay: VFC<{
         };
     }
 
-    const openLookup = (index: number, clientX: number, clientY: number) => {
+    const openLookup = (index: number, clientX: number, clientY: number, original?: HTMLElement) => {
         const region = regions[index];
         let offset = 0;
-        if (imgRef.current) {
+        if (original) {
+            offset = drawnCharOffset(original, clientX, clientY);
+        } else if (imgRef.current) {
             const imgRect = imgRef.current.getBoundingClientRect();
             const { widthFactor, heightFactor } = getScalingFactor();
             offset = estimateCharOffset(
@@ -898,6 +981,9 @@ export const TranslatedTextOverlay: VFC<{
                             return { maxExpandRight, maxExpandLeft };
                         });
 
+                        const unit = screenUnit(overlayWindow().innerWidth, overlayWindow().innerHeight);
+                        const minFontSize = minTextSize * unit;
+
                         return regions.map((region, index) => {
                             // The original text is sized from itself and keeps its line breaks;
                             // sizing it from the (longer) translation shrank and re-wrapped it
@@ -905,14 +991,18 @@ export const TranslatedTextOverlay: VFC<{
                             const rubySegments = showingOriginal && getShowFurigana() ? furigana[region.text] : undefined;
                             const withRuby = !!rubySegments?.some(([, r]) => r);
                             const vertical = showingOriginal && isVerticalText(region);
-                            const rubyRoom = withRuby ? Math.round(calculateOriginalFontSize(region, generalFactor, fontScale, true) * RUBY_ROOM_EM) : 0;
-                            const fontSize = showingOriginal
-                                ? calculateOriginalFontSize(region, generalFactor, fontScale, withRuby)
-                                : calculateFontSize(region, generalFactor, fontScale);
+                            const sizeAt = (scale: number) => showingOriginal
+                                ? calculateOriginalFontSize(region, generalFactor, scale, withRuby)
+                                : calculateFontSize(region, generalFactor, scale);
+                            const matchedSize = sizeAt(fontScale);
+                            const fontSize = Math.max(matchedSize, minFontSize);
+                            // Enlarged text no longer fits the game's box
+                            const enlarged = fontSize > matchedSize;
+                            const rubyRoom = withRuby ? Math.round(fontSize * RUBY_ROOM_EM) : 0;
                             let displayText = showingOriginal ? region.text : region.translatedText;
 
                             // Redistribute text to fill original block height, minimising width
-                            if (allowLabelGrowth && !showingOriginal) {
+                            if (allowLabelGrowth && !showingOriginal && !enlarged) {
                                 const lineHeight = fontSize * 1.15;
                                 const availableHeight = scaled[index].height - 4;
                                 const maxLines = Math.max(1, Math.floor(availableHeight / lineHeight));
@@ -968,29 +1058,96 @@ export const TranslatedTextOverlay: VFC<{
                                 }
                             }
 
+                            // Enlarged text gets a wider box: as many lines as the game's box has room
+                            // for, if nothing is next to it, and words are not split
+                            let enlargedStyles = {};
+                            if (enlarged) {
+                                const box = scaled[index];
+                                // Free space up to the boxes beside this one, not those on top of it
+                                let minLeft = 0;
+                                let maxRight = imgWidth;
+                                for (const other of scaled) {
+                                    if (other === box || other.top + pad >= box.top + box.height - pad || other.top + other.height - pad <= box.top + pad) continue;
+                                    if (other.left >= box.left + box.width - pad * 2) maxRight = Math.min(maxRight, other.left - gap);
+                                    else if (other.left + other.width <= box.left + pad * 2) minLeft = Math.max(minLeft, other.left + other.width + gap);
+                                }
+                                const across = vertical ? box.width : box.height; // of the lines
+                                const lineRoom = fontSize * 1.15;
+                                const sidePadding = 6 + fontSize / 4; // and readings that stick out a little
+                                let lines = displayText.split('\n').length;
+                                let wanted: number;
+                                let least: number;
+                                if (showingOriginal) {
+                                    wanted = (rubySegments ? rubyWidthEm(rubySegments) : Math.max(...displayText.split('\n').map(roomyWidthEm))) * fontSize;
+                                    least = Math.min(wanted, fontSize * 6);
+                                } else {
+                                    // A paragraph may get a line more than in the game, or it would be very wide
+                                    const gameLines = region.text.split('\n').length;
+                                    lines = Math.max(gameLines > 1 ? gameLines + 1 : 1, Math.floor(across / lineRoom));
+                                    least = longestWordEm(displayText) * fontSize;
+                                    wanted = Math.max(least, roomyWidthEm(displayText) * fontSize / lines * (lines > 1 ? 1.1 : 1));
+                                }
+                                // Around the middle of the game's text, not hanging down from its top
+                                const lift = Math.max(0, lineRoom - across / lines) / 2;
+                                if (vertical) {
+                                    const length = Math.min(imgHeight, Math.max(box.height, wanted + sidePadding));
+                                    enlargedStyles = {
+                                        height: `${length}px`,
+                                        top: `${Math.max(0, Math.min(box.top, imgHeight - length))}px`,
+                                        whiteSpace: 'pre-wrap',
+                                    };
+                                } else {
+                                    const room = Math.max(box.width, maxRight - minLeft, least + sidePadding);
+                                    const length = Math.min(imgWidth, room, Math.max(box.width, wanted + sidePadding));
+                                    // Subtitles stay centered, and a list keeps its left edge
+                                    const isCentered = Math.abs(box.left + box.width / 2 - imgWidth / 2) < imgWidth * 0.05
+                                        && !scaled.some(other => other !== box && Math.abs(other.left - box.left) < 8);
+                                    const at = translatedTextAlignment === 'right' ? box.left + box.width - length
+                                        : isCentered && translatedTextAlignment !== 'left' ? box.left + (box.width - length) / 2
+                                        : box.left;
+                                    const inRoom = Math.max(minLeft, Math.min(at, maxRight - length));
+                                    enlargedStyles = {
+                                        left: `${Math.max(0, Math.min(inRoom, imgWidth - length))}px`,
+                                        right: undefined,
+                                        transform: undefined,
+                                        width: `${length}px`,
+                                        maxWidth: undefined,
+                                        whiteSpace: 'pre-wrap',
+                                        ...(box.top + box.height > imgHeight * 0.75
+                                            ? { top: undefined, bottom: `${Math.max(0, imgHeight - box.top - box.height - lift)}px` }
+                                            : { top: `${Math.max(0, box.top - rubyRoom - lift)}px` }),
+                                    };
+                                }
+                            }
+
                             const picked = lookup?.index === index || selectedIndex === index;
                             const { left, top, width, height } = scaled[index];
+                            // Never smaller than without a minimum size and Font Scaling if that is small already
+                            const smallestSize = Math.max(Math.min(SMALLEST_TEXT * unit, sizeAt(1)), sizeAt(1) * 0.6);
                             drawnLabels.current[index] = {
                                 element: drawnLabels.current[index]?.element ?? null,
                                 fontSize,
+                                preferredSize: Math.max(minFontSize, smallestSize),
+                                smallestSize,
                                 game: { left: left + pad, top: top + pad, right: left + width - pad, bottom: top + height - pad },
                                 vertical,
                                 withRuby,
                             };
                             // A picked box is above the others, so small text can have its full size back
                             const placed = labelFits?.key === layoutKey ? labelFits.fits[index] : undefined;
-                            const fit = placed && !(picked && placed.scale < 1 && fontSize * placed.scale < 16) ? placed : undefined;
+                            const fit = placed && !(picked && placed.scale < 1 && fontSize * placed.scale < Math.max(COMFORTABLE_TEXT * unit, minFontSize)) ? placed : undefined;
 
                             return (
                                 <div
                                     key={index}
                                     ref={(element) => {
                                         if (drawnLabels.current[index]) drawnLabels.current[index].element = element;
-                                        if (element && selectedIndex === index) selectedBoxRef.current = element;
+                                        if (element && pickedIndex === index) pickedBoxRef.current = element;
                                     }}
                                     onClick={(e) => {
                                         e.stopPropagation();
-                                        openLookup(index, e.clientX - (fit?.dx ?? 0), e.clientY - (fit?.dy ?? 0));
+                                        if (showingOriginal) openLookup(index, e.clientX, e.clientY, e.currentTarget);
+                                        else openLookup(index, e.clientX - (fit?.dx ?? 0), e.clientY - (fit?.dy ?? 0));
                                     }}
                                     title="Look up in dictionary"
                                     dir="auto"
@@ -1037,6 +1194,8 @@ export const TranslatedTextOverlay: VFC<{
                                         cursor: 'pointer',
 
                                         animation: "fadeInTranslation 0.2s ease-out forwards",
+
+                                        ...enlargedStyles,
 
                                         // Moved off a neighbour's text: see overlayLayout.ts
                                         ...(fit ? {
@@ -1110,33 +1269,18 @@ export const TranslatedTextOverlay: VFC<{
                     )}
 
                     {/* Incognito badge: what is read now is not kept */}
-                    {incognito && (
-                        <div style={{
-                            position: "absolute",
-                            top: "20px",
-                            left: "20px",
-                            background: "rgba(0, 0, 0, 0.7)",
-                            padding: '6px 12px',
-                            borderRadius: '14px',
-                            zIndex: 7003,
-                            color: '#b39ddb',
-                            fontSize: '13px',
-                            fontWeight: 'bold',
-                        }}>
-                            Incognito
-                        </div>
-                    )}
+                    {incognito && prompt('incognito', { position: 'absolute', top: '20px', left: '20px' }, {
+                        background: "rgba(0, 0, 0, 0.7)",
+                        padding: '6px 12px',
+                        borderRadius: '14px',
+                        color: '#b39ddb',
+                        fontSize: '13px',
+                        fontWeight: 'bold',
+                    }, 'Incognito')}
 
                     {/* Hide all labels (L1) and original/translated toggle (R1); tap works too */}
-                    {!loading && regions.length > 0 && (
-                        <div style={{
-                            position: "absolute",
-                            top: "20px",
-                            right: "20px",
-                            zIndex: 7003,
-                            display: 'flex',
-                            gap: '8px',
-                        }}>
+                    {!loading && regions.length > 0 && prompt('buttons', { position: 'absolute', top: '20px', right: '20px' }, { display: 'flex', gap: '8px' },
+                        <>
                             {[
                                 {
                                     label: translationsVisible ? "Hide" : "Show",
@@ -1168,30 +1312,22 @@ export const TranslatedTextOverlay: VFC<{
                                     )}
                                 </div>
                             ))}
-                        </div>
+                        </>
                     )}
                 </div>
             )}
 
             {/* Controller hint while a box is picked with the D-pad */}
-            {!lookup && selectedIndex !== null && !loading && translationsVisible && (
-                <div ref={hintRef} style={{
-                    position: 'fixed',
-                    ...(hintPlace === 'top' ? { top: `${HINT_TOP}px` } : { bottom: `${HINT_BOTTOM}px` }),
-                    visibility: hintPlace === 'hidden' ? 'hidden' : undefined,
-                    left: '50%',
-                    transform: 'translateX(-50%)',
-                    background: 'rgba(0, 0, 0, 0.75)',
-                    color: '#fff',
-                    padding: '5px 14px',
-                    borderRadius: '14px',
-                    fontSize: '13px',
-                    zIndex: 7003,
-                    pointerEvents: 'none',
-                }}>
-                    A look up · D-pad/stick choose box · L1 hide · R1 original/translation · B clear
-                </div>
-            )}
+            {!lookup && selectedIndex !== null && !loading && translationsVisible && prompt('hint', {
+                position: 'fixed', bottom: '20px', left: '50%', transform: 'translateX(-50%)',
+            }, {
+                background: 'rgba(0, 0, 0, 0.75)',
+                color: '#fff',
+                padding: '5px 14px',
+                borderRadius: '14px',
+                fontSize: '13px',
+                pointerEvents: 'none',
+            }, 'A look up · D-pad/stick choose box · L1 hide · R1 original/translation · B clear')}
 
             {/* Dictionary popup for the tapped box */}
             {lookup && regions[lookup.index] && (
@@ -1283,6 +1419,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onSen
     const [processingIsError, setProcessingIsError] = useState<boolean>(false);
     const [translationsVisible, setTranslationsVisible] = useState<boolean>(true);
     const [fontScale, setFontScale] = useState<number>(1.0);
+    const [minTextSize, setMinTextSize] = useState<number>(0);
     const [allowLabelGrowth, setAllowLabelGrowth] = useState<boolean>(false);
     const [translatedTextAlignment, setTranslatedTextAlignment] = useState<HorizontalTextAlignment>('center');
     const [translatedTextFontFamily, setTranslatedTextFontFamily] = useState<string>("");
@@ -1301,6 +1438,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onSen
             currProcessingIsError: boolean,
             areTranslationsVisible: boolean,
             currentFontScale: number,
+            currentMinTextSize: number,
             currentAllowLabelGrowth: boolean,
             currentTranslatedTextAlignment: HorizontalTextAlignment,
             currentTranslatedTextFontFamily: string,
@@ -1316,6 +1454,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onSen
             setProcessingIsError(currProcessingIsError);
             setTranslationsVisible(areTranslationsVisible);
             setFontScale(currentFontScale);
+            setMinTextSize(currentMinTextSize);
             setAllowLabelGrowth(currentAllowLabelGrowth);
             setTranslatedTextAlignment(currentTranslatedTextAlignment);
             setTranslatedTextFontFamily(currentTranslatedTextFontFamily);
@@ -1345,6 +1484,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onSen
             processingIsError={processingIsError}
             translationsVisible={translationsVisible}
             fontScale={fontScale}
+            minTextSize={minTextSize}
             allowLabelGrowth={allowLabelGrowth}
             translatedTextAlignment={translatedTextAlignment}
             translatedTextFontFamily={translatedTextFontFamily}

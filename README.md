@@ -320,7 +320,7 @@ Gemini Vision uses a separate key from Google Cloud — it comes from Google AI 
 Try triggering translation again. If persistent, reboot your Steam Deck
 
 ### Translated text is too small
-Try increasing the "Font Scaling" option in plugin settings
+Set "Minimum Text Size" in the Controls tab: smaller text is enlarged to that size. "Font Scaling" there enlarges all text, for example on a large external monitor
 
 ### Plugin says I'm using a wrong API key
 Double-check that you entered it correctly. If the issue persists, please raise an issue - let's investigate it together
