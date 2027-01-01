@@ -13,6 +13,7 @@ import { CompositionRequest, UIComposition } from "./composition";
 import { firstBox, linkBoxes } from "./overlayNavigation";
 import { PromptPlace, placePrompts } from "./overlayPrompts";
 import { Label, Box, LabelFit, screenUnit, separateLabels } from "./overlayLayout";
+import { Screenshot } from "./Screenshot";
 
 export { CompositionRequest, UIComposition };
 
@@ -543,8 +544,8 @@ export const TranslatedTextOverlay: VFC<{
     const incognito = useIncognito();
     // Composition layer is handled by CompositionRequest below -- only mounted when visible
 
-    // Ref to the screenshot image element
-    const imgRef = useRef<HTMLImageElement>(null);
+    // The canvas the screenshot is drawn on
+    const imgRef = useRef<HTMLCanvasElement>(null);
 
     // State to track actual rendered image dimensions
     const [imageDimensions, setImageDimensions] = useState({ width: 0, height: 0 });
@@ -568,7 +569,9 @@ export const TranslatedTextOverlay: VFC<{
         annotateTexts(wanted).then(results => {
             if (cancelled || !results) return;
             setFurigana(prev => {
-                const next = { ...prev };
+                // Only for the captions on screen: kept for all of them, it grew with every capture
+                const next: Record<string, FuriganaSegments> = {};
+                for (const { text } of regions) if (text in prev) next[text] = prev[text];
                 wanted.forEach((t, i) => { if (results[i]) next[t] = results[i]; });
                 return next;
             });
@@ -639,10 +642,11 @@ export const TranslatedTextOverlay: VFC<{
     ]);
     const [labelFits, setLabelFits] = useState<{ key: object; fits: LabelFit[] } | null>(null);
     const drawnLabels = useRef<(Label & { element: HTMLDivElement | null; vertical: boolean; withRuby: boolean })[]>([]);
+    const [screenshotsDrawn, setScreenshotsDrawn] = useState(0);
     useLayoutEffect(() => {
         const image = imgRef.current?.getBoundingClientRect();
         const labels = drawnLabels.current.slice(0, regions.length);
-        if (!visible || !translationsVisible || !image || labels.length === 0 || labelFits?.key === layoutKey) return;
+        if (!visible || !translationsVisible || !image?.width || labels.length === 0 || labelFits?.key === layoutKey) return;
         if (labels.some(label => !label?.element)) return;
 
         const place = (r: DOMRect): Box =>
@@ -675,7 +679,7 @@ export const TranslatedTextOverlay: VFC<{
         );
         labels.forEach((label, i) => { label.element!.style.fontSize = drawnSizes[i]; });
         setLabelFits({ key: layoutKey, fits: fits ?? [] });
-    }, [layoutKey, visible, translationsVisible]);
+    }, [layoutKey, visible, translationsVisible, screenshotsDrawn]);
 
     // A font that arrives late changes the size of every text
     useEffect(() => {
@@ -708,11 +712,7 @@ export const TranslatedTextOverlay: VFC<{
         [translatedTextFontFamily]
     );
 
-    const formattedImageData = imageData && imageData.startsWith('data:')
-        ? imageData
-        : imageData ? `data:image/png;base64,${imageData}` : "";
-
-    // Update image dimensions when the image loads or window resizes
+    // Update image dimensions when the screenshot is drawn or the window resizes
     const updateImageDimensions = useCallback(() => {
         if (imgRef.current) {
             const rect = imgRef.current.getBoundingClientRect();
@@ -722,8 +722,8 @@ export const TranslatedTextOverlay: VFC<{
                 return { width: rect.width, height: rect.height };
             });
 
-            const natWidth = imgRef.current.naturalWidth;
-            const natHeight = imgRef.current.naturalHeight;
+            const natWidth = imgRef.current.width;
+            const natHeight = imgRef.current.height;
             if (natWidth > 0 && natHeight > 0) {
                 setNaturalDimensions(prev => {
                     if (prev.width === natWidth && prev.height === natHeight) return prev;
@@ -921,10 +921,10 @@ export const TranslatedTextOverlay: VFC<{
                     maxWidth: "100vw",
                 }}>
                     {/* Base screenshot image */}
-                    <img
-                        ref={imgRef}
-                        src={formattedImageData}
-                        onLoad={updateImageDimensions}
+                    <Screenshot
+                        imageData={imageData}
+                        canvasRef={imgRef}
+                        onDrawn={() => { updateImageDimensions(); setScreenshotsDrawn(n => n + 1); }}
                         style={{
                             maxHeight: "calc(100vh - 2px)",
                             maxWidth: "calc(100vw - 2px)",
@@ -933,7 +933,6 @@ export const TranslatedTextOverlay: VFC<{
                             border: translationsVisible ? "1px solid #f44336" : "1px solid #ffc107",
                             imageRendering: "pixelated"
                         }}
-                        alt="Screenshot"
                     />
 
                     {/* Overlay translated text boxes with adaptive font sizing */}
