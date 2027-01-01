@@ -76,7 +76,7 @@ On first install Decky downloads the plugin's Python dependencies (about 180 MB)
 ## Using it
 
 1. Open the plugin and press **Translate**, or hold **L4** for a quick translation. Hold L4 again to close the overlay. The button can be changed in the Controls tab.
-2. Tap a text box on the overlay, or pick it with the D-pad and press A, to open it in the dictionary.
+2. Tap a text box on the overlay, or pick it with the D-pad and press A, to open it in the dictionary. Where boxes would cover each other's text, they are moved apart a little or made smaller.
 3. In the dictionary, tap any character to look up the longest word starting there.
 
 ## Dictionary

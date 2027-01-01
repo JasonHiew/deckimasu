@@ -11,6 +11,7 @@ import { FuriganaSegments, annotateTexts, getShowFurigana, hasKanji } from "./di
 import type { NavButton } from "./Input";
 import { CompositionRequest, UIComposition } from "./composition";
 import { firstBox, linkBoxes } from "./overlayNavigation";
+import { Box, LabelFit, separateLabels } from "./overlayLayout";
 
 export { CompositionRequest, UIComposition };
 
@@ -533,7 +534,7 @@ export const TranslatedTextOverlay: VFC<{
     // since the box also changes size with R1 or when its furigana arrive, and before
     // the browser paints, so the hint is never seen on top of the box
     const [hintPlace, setHintPlace] = useState<HintPlace>('bottom');
-    const selectedBoxRef = useRef<HTMLDivElement>(null);
+    const selectedBoxRef = useRef<HTMLDivElement | null>(null);
     const hintRef = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
         if (selectedIndex === null) {
@@ -547,6 +548,62 @@ export const TranslatedTextOverlay: VFC<{
             ));
         }
     });
+
+    // Labels that would cover each other's text are moved apart. That takes their drawn
+    // size, so they are first drawn in their own place, then measured and placed again
+    // before the browser paints. The fits are for one layout only: once anything that
+    // changes the labels changes, they are drawn in their own place again
+    const [fontsLoaded, setFontsLoaded] = useState(0);
+    const layoutKey = useMemo(() => ({}), [
+        regions, showOriginalText, furigana, fontScale, allowLabelGrowth, translatedTextAlignment,
+        translatedTextFontFamily, translatedTextFontStyle, imageDimensions, naturalDimensions, fontsLoaded,
+    ]);
+    const [labelFits, setLabelFits] = useState<{ key: object; fits: LabelFit[] } | null>(null);
+    const drawnLabels = useRef<{ element: HTMLDivElement | null; fontSize: number; game: Box; vertical: boolean; withRuby: boolean }[]>([]);
+    useLayoutEffect(() => {
+        const image = imgRef.current?.getBoundingClientRect();
+        const labels = drawnLabels.current.slice(0, regions.length);
+        if (!visible || !translationsVisible || !image || labels.length < 2 || labelFits?.key === layoutKey) return;
+        if (labels.some(label => !label?.element)) return;
+
+        const place = (r: DOMRect): Box =>
+            ({ left: r.left - image.left, top: r.top - image.top, right: r.right - image.left, bottom: r.bottom - image.top });
+        const fits = separateLabels(
+            labels.map(label => label.game),
+            labels.map(label => label.fontSize),
+            fontScale,
+            image.width,
+            image.height,
+            (index, scale) => {
+                const { element, fontSize, vertical, withRuby } = labels[index];
+                const drawnSize = element!.style.fontSize;
+                if (scale !== 1) element!.style.fontSize = `${fontSize * scale}px`;
+                const inner = element!.firstElementChild!;
+                const range = inner.ownerDocument.createRange();
+                range.selectNodeContents(inner);
+                const frame = place(element!.getBoundingClientRect());
+                const block = place(inner.getBoundingClientRect());
+                const characters = place(range.getBoundingClientRect());
+                element!.style.fontSize = drawnSize;
+                // Half of the line spacing is empty above the first line, half below the last
+                const spacing = withRuby ? 0 : fontSize * scale * 0.07;
+                const text = vertical
+                    ? { ...characters, left: block.left + spacing, right: block.right - spacing }
+                    : { ...characters, top: block.top + spacing, bottom: block.bottom - spacing };
+                return { frame, block, text };
+            },
+        );
+        setLabelFits({ key: layoutKey, fits: fits ?? [] });
+    }, [layoutKey, visible, translationsVisible]);
+
+    // A font that arrives late changes the size of every text
+    useEffect(() => {
+        const fonts = rootRef.current?.ownerDocument?.fonts;
+        if (!visible || !fonts?.addEventListener) return;
+        const onLoaded = () => setFontsLoaded(n => n + 1);
+        fonts.addEventListener('loadingdone', onLoaded);
+        return () => fonts.removeEventListener('loadingdone', onLoaded);
+    }, [visible]);
 
     // A new capture (or dismissing the overlay) closes the popup
     useEffect(() => {
@@ -911,13 +968,29 @@ export const TranslatedTextOverlay: VFC<{
                                 }
                             }
 
+                            const picked = lookup?.index === index || selectedIndex === index;
+                            const { left, top, width, height } = scaled[index];
+                            drawnLabels.current[index] = {
+                                element: drawnLabels.current[index]?.element ?? null,
+                                fontSize,
+                                game: { left: left + pad, top: top + pad, right: left + width - pad, bottom: top + height - pad },
+                                vertical,
+                                withRuby,
+                            };
+                            // A picked box is above the others, so small text can have its full size back
+                            const placed = labelFits?.key === layoutKey ? labelFits.fits[index] : undefined;
+                            const fit = placed && !(picked && placed.scale < 1 && fontSize * placed.scale < 16) ? placed : undefined;
+
                             return (
                                 <div
                                     key={index}
-                                    ref={selectedIndex === index ? selectedBoxRef : undefined}
+                                    ref={(element) => {
+                                        if (drawnLabels.current[index]) drawnLabels.current[index].element = element;
+                                        if (element && selectedIndex === index) selectedBoxRef.current = element;
+                                    }}
                                     onClick={(e) => {
                                         e.stopPropagation();
-                                        openLookup(index, e.clientX, e.clientY);
+                                        openLookup(index, e.clientX - (fit?.dx ?? 0), e.clientY - (fit?.dy ?? 0));
                                     }}
                                     title="Look up in dictionary"
                                     dir="auto"
@@ -949,12 +1022,12 @@ export const TranslatedTextOverlay: VFC<{
                                             ? "2px solid #ffc107"
                                             : selectedIndex === index ? "2px solid #4fc3f7" : undefined,
                                         // The picked or opened box goes above overlapping neighbours so it can be read
-                                        zIndex: lookup?.index === index || selectedIndex === index ? 1 : undefined,
+                                        zIndex: picked ? regions.length + 1 : placed?.layer,
 
                                         padding: '1px 2px',
                                         borderRadius: `${Math.round(6 * generalFactor)}px`,
 
-                                        fontSize: `${Math.round(fontSize)}px`,
+                                        fontSize: fit && fit.scale < 1 ? `${fontSize * fit.scale}px` : `${Math.round(fontSize)}px`,
                                         lineHeight: withRuby ? '1' : '1.15',
                                         ...resolveFontStyleCSS(translatedTextFontStyle),
                                         fontFamily: translatedOverlayFontFamily,
@@ -963,11 +1036,32 @@ export const TranslatedTextOverlay: VFC<{
                                         whiteSpace: showingOriginal ? "pre" : "pre-wrap",
                                         cursor: 'pointer',
 
-                                        animation: "fadeInTranslation 0.2s ease-out forwards"
+                                        animation: "fadeInTranslation 0.2s ease-out forwards",
+
+                                        // Moved off a neighbour's text: see overlayLayout.ts
+                                        ...(fit ? {
+                                            left: `${fit.frame.left}px`,
+                                            top: `${fit.frame.top}px`,
+                                            right: undefined,
+                                            bottom: undefined,
+                                            transform: undefined,
+                                            width: `${fit.frame.right - fit.frame.left}px`,
+                                            height: `${fit.frame.bottom - fit.frame.top}px`,
+                                            minWidth: undefined,
+                                            minHeight: undefined,
+                                            maxWidth: undefined,
+                                        } : {}),
                                     }}
                                 >
                                     <div style={{
-                                        width: vertical ? undefined : '100%',
+                                        ...(fit ? {
+                                            position: 'absolute' as const,
+                                            left: `${fit.block.left - fit.frame.left}px`,
+                                            top: `${fit.block.top - fit.frame.top}px`,
+                                            // It can be larger than the cut box: taps there are for the neighbour
+                                            pointerEvents: 'none' as const,
+                                        } : {}),
+                                        width: fit ? `${fit.block.right - fit.block.left + 0.1}px` : vertical ? undefined : '100%',
                                         textAlign: vertical ? 'left' : alignmentStyles.textAlign,
                                         textAlignLast: vertical ? 'left' : translatedTextAlignment === 'justify' ? 'justify' : alignmentStyles.textAlign,
                                     }}>
