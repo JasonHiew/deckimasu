@@ -10,6 +10,7 @@ import { DictionaryPopup, DictionaryPopupHandle } from "./dictionary/DictionaryP
 import { FuriganaSegments, annotateTexts, getShowFurigana, hasKanji } from "./dictionary/furigana";
 import type { NavButton } from "./Input";
 import { CompositionRequest, UIComposition } from "./composition";
+import { firstBox, linkBoxes } from "./overlayNavigation";
 
 export { CompositionRequest, UIComposition };
 
@@ -439,49 +440,6 @@ function estimateCharOffset(region: TranslatedRegion, x: number, y: number): num
     return offset + charIndex;
 }
 
-// D-pad box selection: the nearest box whose center lies in the pressed
-// direction, preferring boxes in line with the current one. With nothing
-// selected yet, starts at the top-left box.
-function nextRegionIndex(regions: TranslatedRegion[], current: number | null, direction: NavButton): number | null {
-    if (regions.length === 0) return null;
-    const center = (r: TranslatedRegion) => ({
-        x: (r.rect.left + r.rect.right) / 2,
-        y: (r.rect.top + r.rect.bottom) / 2,
-    });
-    if (current === null || !regions[current]) {
-        let best = 0;
-        regions.forEach((r, i) => {
-            const b = regions[best].rect;
-            if (r.rect.top < b.top - 4 || (Math.abs(r.rect.top - b.top) <= 4 && r.rect.left < b.left)) best = i;
-        });
-        return best;
-    }
-    const from = center(regions[current]);
-    let best: number | null = null;
-    let bestScore = Infinity;
-    regions.forEach((r, i) => {
-        if (i === current) return;
-        const c = center(r);
-        const dx = c.x - from.x;
-        const dy = c.y - from.y;
-        let along: number, across: number;
-        switch (direction) {
-            case 'right': along = dx; across = dy; break;
-            case 'left': along = -dx; across = dy; break;
-            case 'down': along = dy; across = dx; break;
-            case 'up': along = -dy; across = dx; break;
-            default: return;
-        }
-        if (along <= 1) return;
-        const score = along + Math.abs(across) * 2;
-        if (score < bestScore) {
-            bestScore = score;
-            best = i;
-        }
-    });
-    return best ?? current;
-}
-
 // First character worth looking up when a box is opened from the controller
 function firstJapaneseOffset(text: string): number {
     const i = Array.from(text).findIndex(ch => /[぀-ヿ㐀-鿿豈-﫿ｦ-ﾟ]/.test(ch));
@@ -568,6 +526,8 @@ export const TranslatedTextOverlay: VFC<{
 
     // Box picked with the D-pad (opened with A)
     const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+    const boxLinks = useMemo(() => linkBoxes(regions.map(r => r.rect)), [regions]);
+    const firstIndex = () => firstBox(regions.map(r => r.rect));
 
     // The controller hint gives way to the picked box. Measured after every render,
     // since the box also changes size with R1 or when its furigana arrive, and before
@@ -755,13 +715,15 @@ export const TranslatedTextOverlay: VFC<{
             case 'down':
             case 'left':
             case 'right':
-                setSelectedIndex(current => nextRegionIndex(regions, current, button));
+                setSelectedIndex(current => current === null || !boxLinks[current]
+                    ? firstIndex()
+                    : boxLinks[current][button] ?? current);
                 break;
             case 'a':
                 if (selectedIndex !== null && regions[selectedIndex]) {
                     openLookupFromController(selectedIndex);
                 } else {
-                    setSelectedIndex(nextRegionIndex(regions, null, button));
+                    setSelectedIndex(firstIndex());
                 }
                 break;
             case 'b':
