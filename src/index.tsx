@@ -33,6 +33,7 @@ import { SettingsProvider, useSettings } from "./SettingsContext";
 import { logger } from "./Logger";
 
 // Import tab components
+import { usePanelHeight } from "./panelHeight";
 import { TabMain, TabTranslation, TabControls, TabDictionary, TabBookmarks } from "./tabs";
 
 // SVG Icons for tabs
@@ -72,6 +73,8 @@ const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
     // The panel stays mounted after the menu closes (alwaysRender), so everything
     // that polls has to stop by itself
     const panelVisible = useQuickAccessVisible();
+    const [tabsElement, setTabsElement] = useState<HTMLDivElement | null>(null);
+    const panelHeight = usePanelHeight(tabsElement);
     const [overlayVisible, setOverlayVisible] = useState<boolean>(logic.isOverlayVisible());
     const [inputDiagnostics, setInputDiagnostics] = useState<any>(null);
     const [providerStatus, setProviderStatus] = useState<any>(null);
@@ -206,11 +209,12 @@ const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
                 .decky-translator-tabs [role="tabpanel"] {
                     padding-left: 0 !important;
                     padding-right: 0 !important;
+                    padding-bottom: 20px !important; /* Steam's 40px is for a button bar over the tabs */
                 }
                 `}
             </style>
 
-            <div className="decky-translator-tabs" style={{ height: "95%", width: "300px", position: "fixed", marginTop: "-12px", overflow: "hidden" }}>
+            <div ref={setTabsElement} className="decky-translator-tabs" style={{ height: panelHeight ?? "95%", width: "300px", position: "fixed", marginTop: "-12px", overflow: "hidden" }}>
                 <Tabs
                     activeTab={currentTabRoute}
                     // @ts-ignore

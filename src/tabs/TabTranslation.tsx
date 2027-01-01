@@ -733,7 +733,7 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
     }, [settings.initialized, settings.translationProvider]);
 
     return (
-        <div style={{ paddingBottom: "40px" }}>
+        <div>
             <PanelSection title="Languages">
                 <PanelSectionRow>
                     <DropdownItem
