@@ -13,6 +13,8 @@ import logging
 import re
 import json
 import base64
+import hashlib
+import zlib
 import tarfile
 import shutil
 import glob
@@ -46,7 +48,7 @@ def _should_extract_dependencies():
     if archive_mtime > marker_mtime:
         return True  # Dependencies were updated, need to re-extract
 
-    # Check if all directories in the archive exist (partial extraction detection)
+    # Check if all expected directories exist (partial extraction detection)
     if not all(os.path.exists(d) for d in [BIN_PY_MODULES_DIR, BIN_PYTHON_DIR]):
         return True  # Some directories missing, need to re-extract
 
@@ -89,16 +91,27 @@ import urllib3
 import requests
 
 # Import provider system
-from providers import ProviderManager, TextRegion, NetworkError, ApiKeyError, RateLimitError
+from providers import ProviderManager, TextRegion, NetworkError, ApiKeyError, RateLimitError, ModelGoneError, EngineHungError
+from providers.capture_provider import GAMESCOPE_SOURCE, find_runtime_dir, system_binary_env
+from providers.gemini_vision import DEFAULT_MODEL as GEMINI_DEFAULT_MODEL, REPLACED_MODELS as GEMINI_REPLACED_MODELS, model_after as gemini_model_after
 from providers.translation_cache import TranslationCache, SessionCache, PROVIDER_TIERS, normalize
+from providers.translation_postprocess import split_units, assemble, asked_text, finalize, marked_text, marked_words, settle, usable_shorter
+from providers.ocr_text_filter import worth_translating, off_script
 from providers.ntfy_provider import NtfyProvider
 from providers.bookmarks import BookmarkStore
 from providers.dictionary.manager import DictionaryManager, ATTRIBUTION as DICTIONARY_ATTRIBUTION
 
 _processing_lock = False
 
-# Opened when a word notification is tapped; {word} is replaced (URL-encoded)
-DEFAULT_NTFY_WORD_LINK = "shirabelookup://search?w={word}"
+# Live-loop motion gate, on a 16x16 grid of block-mean luminances (0-255 each).
+_BLOCK_DELTA = 10
+# Single-block churn is usually a HUD counter or blinking cursor, not real content change.
+_MIN_CHANGED_BLOCKS = 2
+# How much longer than the translation itself a label waits for the place of its coloured words. Live mode asks for late ones afterwards.
+INK_WORDS_WAIT_S = 1.5
+INK_WORDS_WAIT_LIVE_S = 0.2
+# Consecutive stable quick ticks after motion before 'settled' lets OCR fire.
+_SETTLE_TICKS = 2
 
 SENSITIVE_SETTING_KEYS = {
     "google_api_key",
@@ -107,6 +120,9 @@ SENSITIVE_SETTING_KEYS = {
     "gemini_api_key",
     "ntfy_token",
 }
+
+# Opened when a word notification is tapped; {word} is replaced (URL-encoded)
+DEFAULT_NTFY_WORD_LINK = "shirabelookup://search?w={word}"
 
 
 def _mask_secret(value):
@@ -130,35 +146,27 @@ def _clean_api_key(value):
     return _API_KEY_JUNK_RE.sub("", value)
 
 
-_URL_KEY_RE = re.compile(r"\bkey=([A-Za-z0-9_\-]{16,})")
+# Google also names the key in some of its error answers, so keys are found by their look and not only after "key=".
+_LOGGED_KEY_RE = re.compile(r"(?<=\bkey=)[\w.\-]{16,}|AIza[\w\-]{16,}|AQ\.[\w.\-]{16,}")
 
 
-def _redact_url_keys(text):
-    return _URL_KEY_RE.sub(lambda m: f"key={_mask_secret(m.group(1))}", text)
+def _redact_keys(text):
+    return _LOGGED_KEY_RE.sub(lambda m: _mask_secret(m.group()), text)
 
 
-class UrlKeyRedactFilter(logging.Filter):
+class KeyRedactFilter(logging.Filter):
     def filter(self, record):
         try:
-            if isinstance(record.msg, str) and "key=" in record.msg:
-                record.msg = _redact_url_keys(record.msg)
-            if record.args:
-                if isinstance(record.args, dict):
-                    record.args = {
-                        k: _redact_url_keys(v) if isinstance(v, str) and "key=" in v else v
-                        for k, v in record.args.items()
-                    }
-                else:
-                    record.args = tuple(
-                        _redact_url_keys(a) if isinstance(a, str) and "key=" in a else a
-                        for a in record.args
-                    )
+            message = record.getMessage()
+            redacted = _redact_keys(message)
+            if redacted != message:
+                record.msg, record.args = redacted, None
         except Exception:
             pass
         return True
 
 
-_url_redact_filter = UrlKeyRedactFilter()
+_key_redact_filter = KeyRedactFilter()
 
 
 class IncognitoLogFilter(logging.Filter):
@@ -209,10 +217,24 @@ logger.debug(f"Standard output logs: {std_out_file_path}")
 # Set up file logging
 from logging.handlers import TimedRotatingFileHandler
 
+try:
+    with open(os.path.join(PLUGIN_DIR, "package.json")) as _pkg:
+        _plugin_version = json.load(_pkg).get("version", "unknown")
+except Exception as _e:
+    _plugin_version = "unknown"
+
+
+class PluginLogHandler(TimedRotatingFileHandler):
+    def doRollover(self):
+        super().doRollover()
+        # The start of the plugin stays in an older file, and a bug report brings only one of them.
+        logger.info(f"Deckimasu v{_plugin_version}")
+
+
 log_file = Path(DECKY_PLUGIN_LOG_DIR) / "deckimasu.log"
-log_file_handler = TimedRotatingFileHandler(log_file, when="midnight", backupCount=2)
+log_file_handler = PluginLogHandler(log_file, when="midnight", backupCount=2)
 log_file_handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
-log_file_handler.addFilter(_url_redact_filter)
+log_file_handler.addFilter(_key_redact_filter)
 log_file_handler.addFilter(_incognito_log_filter)
 # Provider modules log through the root logger's handlers
 for _h in logging.getLogger().handlers:
@@ -220,14 +242,9 @@ for _h in logging.getLogger().handlers:
 logger.handlers.clear()
 logger.addHandler(log_file_handler)
 logger.setLevel(logging.INFO)
-logging.getLogger("urllib3").addFilter(_url_redact_filter)
+logging.getLogger("urllib3").addFilter(_key_redact_filter)
 logger.info(f"Configured rotating log file: {log_file}")
 
-try:
-    with open(os.path.join(PLUGIN_DIR, "package.json")) as _pkg:
-        _plugin_version = json.load(_pkg).get("version", "unknown")
-except Exception as _e:
-    _plugin_version = "unknown"
 logger.info(f"Deckimasu v{_plugin_version} starting")
 
 
@@ -274,11 +291,22 @@ except Exception as _e:
 
 
 import threading
-import queue
 import fcntl
 import struct
-import zlib
 import select
+
+
+def _hidraw_ids(name):
+    """(vendor, product) of a hidraw node, (0, 0) when they cannot be read."""
+    try:
+        with open(f'/sys/class/hidraw/{name}/device/uevent') as f:
+            for line in f:
+                if line.startswith('HID_ID='):
+                    _bus, vid, pid = line.strip().split('=', 1)[1].split(':')
+                    return int(vid, 16), int(pid, 16)
+    except (OSError, ValueError) as e:
+        logger.debug(f"Cannot read uevent for {name}: {e}")
+    return 0, 0
 
 
 class StickDirections:
@@ -333,18 +361,17 @@ class HidrawButtonMonitor:
     # Device identification
     VALVE_VID = 0x28DE
     STEAMDECK_PID = 0x1205
-    # InputPlumber virtual controller (used on non-Steam Deck handhelds like Legion Go)
-    INPUTPLUMBER_PID = 0x12FB
+    # InputPlumber gives every handheld model its own product id in this range, all with the Deck's report layout.
+    INPUTPLUMBER_PIDS = range(0x12F0, 0x1300)
     PACKET_SIZE = 64
     POLL_INTERVAL = 0.004  # 250Hz - matches controller report rate
+    SCAN_INTERVAL = 2.0
     # The controller reports ~250 times a second. Waking the thread for each
     # report cost about 2% of a core on a Steam Deck, all the time. Instead the
     # loop sleeps and then drains whatever arrived (the kernel queues up to 64
     # reports), which is still far finer than the frontend's 100 ms polling.
     BATCH_INTERVAL = 0.03
     MAX_BATCH = 64
-    # The kernel's limit. Keyboards, mice and docks take several numbers each
-    MAX_HIDRAW = 64
 
     # HID ioctl command
     HIDIOCSFEATURE = lambda self, size: (0xC0000000 | (size << 16) | (ord('H') << 8) | 0x06)
@@ -395,10 +422,11 @@ class HidrawButtonMonitor:
         self.device_pid = None  # Track which product we connected to
         self.running = False
         self.thread = None
-        self.event_queue = queue.Queue(maxsize=100)
+        self._stop_event = threading.Event()
+        self._open_error = None
         self.current_buttons = set()
         # Monotonic per-button press counts, so pollers can see taps that
-        # start and end between two polls without consuming shared events
+        # start and end between two polls
         self.press_counts = {}
         # Analog sticks, reported as LSTICK_*/RSTICK_* presses for overlay navigation
         self.sticks = (StickDirections("LSTICK"), StickDirections("RSTICK"))
@@ -406,111 +434,63 @@ class HidrawButtonMonitor:
         self.last_buttons_h = 0
         self.error_count = 0
         self.initialized = False
-        self.no_device_logged = False
-        self.last_open_error = None
-        self._stop = threading.Event()
         self.lock = threading.Lock()
         logger.debug("HidrawButtonMonitor initialized")
 
     def find_device(self):
-        """Find a Valve-compatible controller hidraw device.
+        """Find a controller that sends Steam Deck reports.
 
         Supports:
-        - Steam Deck controller (VID:28DE, PID:1205) with 3 hidraw interfaces
-        - InputPlumber virtual controller (VID:28DE, PID:12FB) on non-Steam Deck handhelds
-
-        For Steam Deck, we need interface :1.2 for gamepad data.
-        For InputPlumber, there's typically a single virtual hidraw device.
+        - Steam Deck controller (28DE:1205)
+        - InputPlumber virtual controller (28DE:12F0 to 12FF, one per handheld model) on non-Steam Deck handhelds
         """
-        steamdeck_candidates = []
-        other_valve_candidates = []
+        deck, virtual = [], []
+        try:
+            # Numeric order, so hidraw10 sorts after hidraw9 and "last candidate" stays the newest node.
+            names = sorted(os.listdir('/sys/class/hidraw'), key=lambda n: (len(n), n))
+        except OSError:
+            names = []
+        for name in names:
+            vid, pid = _hidraw_ids(name)
+            if vid != self.VALVE_VID or not os.path.exists(f'/dev/{name}'):
+                continue
+            if pid == self.STEAMDECK_PID:
+                deck.append((name, pid))
+            elif pid in self.INPUTPLUMBER_PIDS:
+                virtual.append((name, pid))
 
-        for i in range(self.MAX_HIDRAW):
-            path = f'/dev/hidraw{i}'
-            if os.path.exists(path):
-                uevent_path = f'/sys/class/hidraw/hidraw{i}/device/uevent'
-                try:
-                    with open(uevent_path, 'r') as f:
-                        content = f.read().upper()
-                        if '28DE' not in content:
-                            continue
-                        if '1205' in content:
-                            steamdeck_candidates.append((i, path))
-                            logger.debug(f"Found Steam Deck controller candidate at {path}")
-                        elif '12FB' in content:
-                            other_valve_candidates.append((i, path))
-                            logger.debug(f"Found InputPlumber virtual controller candidate at {path}")
-                        else:
-                            # Valve devices use non-standard HID protocols - let evdev handle them
-                            logger.debug(f"Skipping unsupported Valve hidraw at {path}")
-                except Exception as e:
-                    logger.debug(f"Cannot read uevent for hidraw{i}: {e}")
+        found = self._pick_gamepad_node(deck) or self._pick_gamepad_node(virtual)
+        if found is None:
+            return None
+        name, self.device_pid = found
+        return f'/dev/{name}'
 
-        # Prefer real Steam Deck controller (interface :1.2)
-        if steamdeck_candidates:
-            for i, path in steamdeck_candidates:
-                try:
-                    link_target = os.readlink(f'/sys/class/hidraw/hidraw{i}')
-                    if ':1.2/' in link_target:
-                        logger.info(f"Found Steam Deck gamepad interface at {path} (interface 1.2)")
-                        self.device_pid = self.STEAMDECK_PID
-                        return path
-                except Exception as e:
-                    logger.debug(f"Cannot read symlink for hidraw{i}: {e}")
+    def _pick_gamepad_node(self, candidates):
+        """One USB controller has three hidraw nodes, and only interface 1.2 carries the gamepad data."""
+        for name, pid in candidates:
+            try:
+                if ':1.2/' in os.readlink(f'/sys/class/hidraw/{name}'):
+                    return name, pid
+            except OSError as e:
+                logger.debug(f"Cannot read symlink for {name}: {e}")
 
-            # Fallback: try data availability
-            for i, path in steamdeck_candidates:
-                try:
-                    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-                    try:
-                        readable, _, _ = select.select([fd], [], [], 0.1)
-                        if readable:
-                            os.read(fd, 64)
-                            os.close(fd)
-                            logger.info(f"Found Steam Deck controller at {path} (has data)")
-                            self.device_pid = self.STEAMDECK_PID
-                            return path
-                        os.close(fd)
-                    except Exception:
-                        os.close(fd)
-                except Exception as e:
-                    logger.debug(f"Cannot open {path}: {e}")
+        for name, pid in candidates:
+            try:
+                fd = os.open(f'/dev/{name}', os.O_RDONLY | os.O_NONBLOCK)
+            except OSError as e:
+                logger.debug(f"Cannot open /dev/{name}: {e}")
+                continue
+            try:
+                readable, _, _ = select.select([fd], [], [], 0.1)
+                if readable:
+                    os.read(fd, 64)
+                    return name, pid
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
 
-            # Last resort for Steam Deck
-            path = steamdeck_candidates[-1][1]
-            logger.info(f"Using Steam Deck controller at {path} (last candidate)")
-            self.device_pid = self.STEAMDECK_PID
-            return path
-
-        # Try InputPlumber / other Valve virtual devices
-        if other_valve_candidates:
-            for i, path in other_valve_candidates:
-                try:
-                    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-                    try:
-                        readable, _, _ = select.select([fd], [], [], 0.1)
-                        if readable:
-                            os.read(fd, 64)
-                            os.close(fd)
-                            logger.info(f"Found Valve-compatible controller at {path} (has data)")
-                            self.device_pid = self.INPUTPLUMBER_PID
-                            return path
-                        os.close(fd)
-                    except Exception:
-                        os.close(fd)
-                except Exception as e:
-                    logger.debug(f"Cannot open {path}: {e}")
-
-            # Last resort
-            path = other_valve_candidates[-1][1]
-            logger.info(f"Using Valve-compatible controller at {path} (last candidate)")
-            self.device_pid = self.INPUTPLUMBER_PID
-            return path
-
-        if not self.no_device_logged:
-            logger.info("No supported Valve hidraw device found; relying on evdev only")
-            self.no_device_logged = True
-        return None
+        return candidates[-1] if candidates else None
 
     def send_feature_report(self, data):
         """Send a HID feature report to the device."""
@@ -533,8 +513,8 @@ class HidrawButtonMonitor:
                 return False
 
         try:
-            # Open device with read/write access
-            self.device_fd = os.open(self.device_path, os.O_RDWR)
+            # Only the real Deck controller gets commands, the virtual ones are just read.
+            self.device_fd = os.open(self.device_path, os.O_RDWR if self.device_pid == self.STEAMDECK_PID else os.O_RDONLY)
             # Reads are drained in batches by the monitor loop, so they must not block
             os.set_blocking(self.device_fd, False)
             logger.info(f"Opened {self.device_path} for hidraw monitoring (pid={hex(self.device_pid or 0)})")
@@ -561,21 +541,15 @@ class HidrawButtonMonitor:
                 logger.info(f"Virtual/non-Steam Deck controller opened (skipping init commands)")
 
             self.initialized = True
+            self._open_error = None
             return True
 
         except Exception as e:
-            # Tried again every few seconds: say it once, and look for the device
-            # again, it may come back under another number
-            if str(e) != self.last_open_error:
+            # The loop tries again every few seconds, so the same failure is reported once.
+            if str(e) != self._open_error:
+                self._open_error = str(e)
                 logger.error(f"Failed to initialize hidraw device: {e}")
-                self.last_open_error = str(e)
-            if self.device_fd is not None:
-                try:
-                    os.close(self.device_fd)
-                except:
-                    pass
-                self.device_fd = None
-            self.device_path = None
+            self._close_device()
             return False
 
     def start(self):
@@ -584,21 +558,17 @@ class HidrawButtonMonitor:
             logger.warning("HidrawButtonMonitor already running")
             return True
 
-        # Runs without a device too: on handhelds other than the Deck, InputPlumber may
-        # create its controller only after this plugin has started
-        if not self.initialize_device():
-            logger.info("No controller for the hidraw monitor yet, waiting for one")
-
-        self._stop.clear()
+        # A fresh event per run, so a thread left over from a quick stop/start can't come back to life.
+        self._stop_event = threading.Event()
         self.running = True
-        self.thread = threading.Thread(target=self._monitor_loop, daemon=True)
+        self.thread = threading.Thread(target=self._monitor_loop, args=(self._stop_event,), daemon=True)
         self.thread.start()
         logger.info("HidrawButtonMonitor started")
         return True
 
     def stop(self):
         self.running = False
-        self._stop.set()
+        self._stop_event.set()
 
         if self.thread is not None:
             self.thread.join(timeout=2.0)
@@ -614,29 +584,30 @@ class HidrawButtonMonitor:
         self.initialized = False
         logger.info("HidrawButtonMonitor stopped")
 
-    def _monitor_loop(self):
+    def _monitor_loop(self, stop_event):
         """Background thread main loop - reads HID packets and generates events."""
         logger.info("HidrawButtonMonitor loop started")
-        reconnect_delay = 2.0
+        waiting_logged = False
         max_errors = 10
 
-        while self.running:
+        while not stop_event.is_set():
             try:
-                # Check if we need to reconnect
+                # InputPlumber may create its controller after the plugin starts, and makes a new one on every switch.
                 if not self.initialized or self.device_fd is None:
                     if not self.initialize_device():
-                        self._stop.wait(reconnect_delay)
+                        if not waiting_logged:
+                            logger.info("No built-in controller yet, using external controller input until one shows up")
+                            waiting_logged = True
+                        stop_event.wait(self.SCAN_INTERVAL)
                         continue
+                    waiting_logged = False
 
                 # Sleep, then process every report that arrived meanwhile, in
                 # order, so short taps and press counts are not lost
                 time.sleep(self.BATCH_INTERVAL)
-                fd = self.device_fd
-                if fd is None:
-                    continue
                 for _ in range(self.MAX_BATCH):
                     try:
-                        data = os.read(fd, self.PACKET_SIZE)
+                        data = os.read(self.device_fd, self.PACKET_SIZE)
                     except BlockingIOError:
                         break
                     if not data:
@@ -652,7 +623,7 @@ class HidrawButtonMonitor:
                 if self.error_count >= max_errors:
                     logger.error("Too many errors, closing device for reconnection")
                     self._close_device()
-                    self._stop.wait(reconnect_delay)
+                    stop_event.wait(self.SCAN_INTERVAL)
 
             except Exception as e:
                 logger.error(f"Unexpected error in hidraw monitor loop: {e}")
@@ -672,15 +643,15 @@ class HidrawButtonMonitor:
         self.initialized = False
         self.device_path = None
         self.device_pid = None
-        # Whatever was held when the controller went away is not held any more
-        with self.lock:
-            self.current_buttons = set()
+        self.error_count = 0
         self.last_buttons_l = 0
         self.last_buttons_h = 0
         self.sticks = (StickDirections("LSTICK"), StickDirections("RSTICK"))
+        with self.lock:
+            self.current_buttons = set()
 
     def _process_packet(self, data):
-        """Parse HID packet and generate button events."""
+        """Parse a HID packet and update the held button set."""
         # Sticks: s16 X/Y at bytes 48-51 (left) and 52-55 (right), Y positive
         # = up (see steam_deck_axis_mappings in the kernel's hid-steam.c).
         # Checked on every packet so held directions keep repeating.
@@ -701,7 +672,6 @@ class HidrawButtonMonitor:
         if buttons_l == self.last_buttons_l and buttons_h == self.last_buttons_h:
             return
 
-        timestamp = time.time()
         new_buttons = set()
 
         # Check ButtonsL
@@ -714,58 +684,13 @@ class HidrawButtonMonitor:
             if buttons_h & mask:
                 new_buttons.add(name)
 
-        # Generate events for changed buttons
         with self.lock:
-            # Buttons that were released
-            for button in self.current_buttons - new_buttons:
-                event = {
-                    "button": button,
-                    "pressed": False,
-                    "timestamp": timestamp
-                }
-                try:
-                    self.event_queue.put_nowait(event)
-                except queue.Full:
-                    # Queue full, discard oldest
-                    try:
-                        self.event_queue.get_nowait()
-                        self.event_queue.put_nowait(event)
-                    except:
-                        pass
-
-            # Buttons that were pressed
-            for button in new_buttons - self.current_buttons:
-                self.press_counts[button] = self.press_counts.get(button, 0) + 1
-                event = {
-                    "button": button,
-                    "pressed": True,
-                    "timestamp": timestamp
-                }
-                try:
-                    self.event_queue.put_nowait(event)
-                except queue.Full:
-                    try:
-                        self.event_queue.get_nowait()
-                        self.event_queue.put_nowait(event)
-                    except:
-                        pass
-
+            for name in new_buttons - self.current_buttons:
+                self.press_counts[name] = self.press_counts.get(name, 0) + 1
             self.current_buttons = new_buttons
 
         self.last_buttons_l = buttons_l
         self.last_buttons_h = buttons_h
-
-    def get_events(self, max_events=10):
-        """Get pending button events from the queue."""
-        events = []
-        with self.lock:
-            for _ in range(max_events):
-                try:
-                    event = self.event_queue.get_nowait()
-                    events.append(event)
-                except queue.Empty:
-                    break
-        return events
 
     def get_button_state(self):
         """Get the current complete button state (all currently pressed buttons)."""
@@ -784,7 +709,6 @@ class HidrawButtonMonitor:
                 "initialized": self.initialized,
                 "device_path": self.device_path,
                 "error_count": self.error_count,
-                "queue_size": self.event_queue.qsize(),
                 "current_buttons": list(self.current_buttons),
                 "last_buttons_l": hex(self.last_buttons_l),
                 "last_buttons_h": hex(self.last_buttons_h),
@@ -793,212 +717,222 @@ class HidrawButtonMonitor:
 
 class TritonHidrawMonitor:
     VALVE_VID = 0x28DE
-    # Steam Controller (2026) on a cable, over Bluetooth, on its dongle and on the
-    # Steam Machine's receiver, as in the kernel's hid-steam.c
-    DEVICE_RE = re.compile(r"^HID_ID=\w+:0*28DE:0*(1302|1303|1304|1305)$", re.MULTILINE)
-    # Both reports start with the same button bits
-    INPUT_REPORT_IDS = (0x42, 0x45)
+    # Same devices SDL drives: Triton wired, Triton BLE, Proteus dongle (the Puck), Nereid dongle.
+    PRODUCT_IDS = (0x1302, 0x1303, 0x1304, 0x1305)
+    # State reports all start with seq + u32 buttons
+    INPUT_REPORT_IDS = (0x42, 0x45, 0x47)
     REPORT_ID_WIRELESS_EVENT = 0x79
     WIRELESS_EVENT_DISCONNECT = 1
-    RESCAN_INTERVAL = 5.0
+    # Keeps short keyboard/mouse reports from lizard-mode interfaces from passing as state reports.
+    MIN_INPUT_LEN = 32
     PACKET_SIZE = 64
+    SCAN_INTERVAL = 2.0
+    NO_INPUT_LOG_SEC = 10.0
 
     BUTTONS = {
         0x00000020: 'R3',
         0x00000080: 'R4',
         0x00000100: 'R5',
+        0x00000200: 'R1',
         0x00008000: 'L3',
         0x00020000: 'L4',
         0x00040000: 'L5',
+        0x00080000: 'L1',
         0x00200000: 'RIGHT_PAD_TOUCH',
+        0x00800000: 'R2',
         0x02000000: 'LEFT_PAD_TOUCH',
+        0x08000000: 'L2',
     }
 
     def __init__(self):
         self.device_fds = []
         self.device_paths = []
+        self._fd_paths = {}
         self.running = False
         self.thread = None
-        self._stop = threading.Event()
-        self.event_queue = queue.Queue(maxsize=100)
+        self._stop_event = threading.Event()
         self.current_buttons = set()
         self.press_counts = {}
+        self._fd_masks = {}
+        self._fd_buttons = {}
         self.last_buttons = 0
         self.error_count = 0
         self.initialized = False
         self.lock = threading.Lock()
+        self._open_warned = set()
+        self._input_seen = set()
+        self._other_ids = {}
+        self._opened_at = 0.0
+        self._no_input_logged = False
         logger.debug("TritonHidrawMonitor initialized")
 
     def find_devices(self):
         found = []
-        for i in range(HidrawButtonMonitor.MAX_HIDRAW):
-            path = f'/dev/hidraw{i}'
-            if not os.path.exists(path):
-                continue
-            try:
-                with open(f'/sys/class/hidraw/hidraw{i}/device/uevent') as f:
-                    content = f.read().upper()
-                if self.DEVICE_RE.search(content):
-                    found.append(path)
-                    logger.debug(f"Found Triton hidraw candidate at {path}")
-            except Exception as e:
-                logger.debug(f"Cannot read uevent for hidraw{i}: {e}")
+        try:
+            names = os.listdir('/sys/class/hidraw')
+        except OSError:
+            return found
+        for name in names:
+            vid, pid = _hidraw_ids(name)
+            if vid == self.VALVE_VID and pid in self.PRODUCT_IDS:
+                found.append(f'/dev/{name}')
         return found
 
+    # Opens nodes that aren't open yet, so a second dongle or a cable/Bluetooth link joins while others are in use.
     def initialize_device(self):
-        self.device_paths = self.find_devices()
-        if not self.device_paths:
-            return False
-        for path in self.device_paths:
+        had_devices = bool(self.device_fds)
+        for path in self.find_devices():
+            if path in self.device_paths:
+                continue
             try:
                 fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-                self.device_fds.append(fd)
-                logger.info(f"Opened {path} for Triton hidraw monitoring (read-only)")
-            except Exception as e:
-                logger.debug(f"Could not open {path}: {e}")
+            except OSError as e:
+                # The plugin runs as the desktop user, so access depends on the distro's Steam udev rules.
+                if path not in self._open_warned:
+                    self._open_warned.add(path)
+                    logger.warning(f"Cannot open {path} for Steam Controller input: {e}")
+                continue
+            self.device_fds.append(fd)
+            self.device_paths.append(path)
+            self._fd_paths[fd] = path
+            logger.info(f"Opened {path} for Triton hidraw monitoring (read-only)")
         if not self.device_fds:
-            self.device_paths = []
             return False
         self.initialized = True
+        if not had_devices:
+            self._opened_at = time.monotonic()
+            self._other_ids = {}
+            self._no_input_logged = False
         return True
 
     def start(self):
         if self.running:
             return True
-        # Runs without a dongle too: it can be plugged in at any time
-        if not self.initialize_device():
-            logger.info("No Triton dongle present; waiting for one")
-        self._stop.clear()
+        # A fresh event per run, so a thread left over from a quick stop/start can't come back to life.
+        self._stop_event = threading.Event()
         self.running = True
-        self.thread = threading.Thread(target=self._monitor_loop, daemon=True)
+        self.thread = threading.Thread(target=self._monitor_loop, args=(self._stop_event,), daemon=True)
         self.thread.start()
         logger.info("TritonHidrawMonitor started")
         return True
 
     def stop(self):
         self.running = False
-        self._stop.set()
+        self._stop_event.set()
         if self.thread is not None:
             self.thread.join(timeout=2.0)
             self.thread = None
         self._close_devices()
-        self.initialized = False
         logger.info("TritonHidrawMonitor stopped")
 
-    def _close_devices(self):
-        for fd in self.device_fds:
-            try:
-                os.close(fd)
-            except Exception:
-                pass
-        self.device_fds = []
-        self.device_paths = []
+    def _drop_fd(self, fd):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        path = self._fd_paths.pop(fd, None)
+        if fd in self.device_fds:
+            self.device_fds.remove(fd)
+        if path in self.device_paths:
+            self.device_paths.remove(path)
+        self._fd_masks.pop(fd, None)
+        self._input_seen.discard(fd)
+        if not self.device_fds:
+            self.initialized = False
         with self.lock:
-            self.current_buttons = set()
-        self.last_buttons = 0
+            self._fd_buttons.pop(fd, None)
+            self.current_buttons = set().union(*self._fd_buttons.values())
 
-    def _monitor_loop(self):
+    def _close_devices(self):
+        for fd in list(self.device_fds):
+            self._drop_fd(fd)
+
+    def _monitor_loop(self, stop_event):
         logger.info("TritonHidrawMonitor loop started")
-        reconnect_delay = 2.0
-        max_errors = 10
-        next_scan = time.monotonic() + self.RESCAN_INTERVAL
+        waiting_logged = False
+        last_scan = 0.0
 
-        while self.running:
+        while not stop_event.is_set():
             try:
-                # E.g. the cable is plugged in while the dongle is there as well
-                if self.initialized and time.monotonic() >= next_scan:
-                    next_scan = time.monotonic() + self.RESCAN_INTERVAL
-                    if set(self.find_devices()) != set(self.device_paths):
-                        logger.info("Triton devices changed, reopening")
-                        self._close_devices()
-                        self.initialized = False
-
-                if not self.initialized or not self.device_fds:
-                    if not self.initialize_device():
-                        self._stop.wait(reconnect_delay)
-                        continue
+                # Keep scanning: the Puck often shows up after the plugin starts (docking, hubs, Bluetooth pairing).
+                if time.monotonic() - last_scan >= self.SCAN_INTERVAL:
+                    last_scan = time.monotonic()
+                    self.initialize_device()
+                if not self.device_fds:
+                    if not waiting_logged:
+                        logger.info("No Steam Controller (2026) hidraw device yet, will pick it up when connected")
+                        waiting_logged = True
+                    stop_event.wait(self.SCAN_INTERVAL)
+                    continue
+                waiting_logged = False
 
                 r, _, _ = select.select(self.device_fds, [], [], 0.1)
-                if not r:
-                    continue
-
                 for fd in r:
                     try:
                         data = os.read(fd, self.PACKET_SIZE)
+                    except BlockingIOError:
+                        continue
                     except OSError as e:
+                        # Unplugged devices fail reads; close just this node, the next scan picks up any replacement.
                         self.error_count += 1
-                        logger.warning(f"Triton hidraw read error ({self.error_count}): {e}")
-                        if self.error_count >= max_errors:
-                            logger.error("Too many Triton read errors, reconnecting")
-                            self._close_devices()
-                            self.initialized = False
-                            self._stop.wait(reconnect_delay)
-                        break
-
-                    if len(data) >= 6 and data[0] in self.INPUT_REPORT_IDS:
-                        self._process_packet(data)
-                        self.error_count = 0
-                    elif (len(data) >= 2 and data[0] == self.REPORT_ID_WIRELESS_EVENT
-                            and data[1] == self.WIRELESS_EVENT_DISCONNECT):
-                        # The controller is off but its dongle stays: nothing
-                        # else says that the buttons are not held any more
-                        with self.lock:
-                            self.current_buttons = set()
-                        self.last_buttons = 0
+                        logger.info(f"Closing {self._fd_paths.get(fd)} after read error: {e}")
+                        self._drop_fd(fd)
+                        continue
+                    if not data:
+                        self._drop_fd(fd)
+                        continue
+                    self._handle_report(fd, data)
+                self._log_if_no_input()
 
             except Exception as e:
                 logger.error(f"Unexpected error in Triton monitor loop: {e}")
                 self.error_count += 1
-                time.sleep(0.1)
+                stop_event.wait(0.1)
 
         logger.info("TritonHidrawMonitor loop ended")
 
-    def _process_packet(self, data):
-        buttons = struct.unpack('<I', data[2:6])[0]
-        if buttons == self.last_buttons:
+    def _handle_report(self, fd, data):
+        report_id = data[0]
+        if report_id in self.INPUT_REPORT_IDS and len(data) >= self.MIN_INPUT_LEN:
+            if fd not in self._input_seen:
+                self._input_seen.add(fd)
+                logger.info(f"Steam Controller input on {self._fd_paths.get(fd)}: report 0x{report_id:02x}, {len(data)} bytes")
+            self._process_packet(fd, data)
+        elif (report_id == self.REPORT_ID_WIRELESS_EVENT and len(data) >= 2
+                and data[1] == self.WIRELESS_EVENT_DISCONNECT):
+            # The controller is off but its dongle stays: nothing else says
+            # that the buttons are not held any more
+            self._fd_masks.pop(fd, None)
+            with self.lock:
+                self._fd_buttons.pop(fd, None)
+                self.current_buttons = set().union(*self._fd_buttons.values())
+        elif not self._input_seen:
+            self._other_ids[report_id] = self._other_ids.get(report_id, 0) + 1
+
+    # Leaves a trace in user logs when a firmware update moves the state report to an ID we don't know yet.
+    def _log_if_no_input(self):
+        if self._input_seen or self._no_input_logged or not self._other_ids:
             return
+        if time.monotonic() - self._opened_at < self.NO_INPUT_LOG_SEC:
+            return
+        self._no_input_logged = True
+        seen = ", ".join(f"0x{rid:02x} x{count}" for rid, count in sorted(self._other_ids.items()))
+        logger.info(f"No Steam Controller state reports in {self.NO_INPUT_LOG_SEC:.0f}s (controller off or unknown format); other report ids: {seen}")
 
-        timestamp = time.time()
-        new_buttons = set()
-        for mask, name in self.BUTTONS.items():
-            if buttons & mask:
-                new_buttons.add(name)
-
+    def _process_packet(self, fd, data):
+        buttons = struct.unpack('<I', data[2:6])[0]
+        if self._fd_masks.get(fd) == buttons:
+            return
+        self._fd_masks[fd] = buttons
+        names = {name for mask, name in self.BUTTONS.items() if buttons & mask}
         with self.lock:
-            for button in self.current_buttons - new_buttons:
-                event = {"button": button, "pressed": False, "timestamp": timestamp}
-                try:
-                    self.event_queue.put_nowait(event)
-                except queue.Full:
-                    try:
-                        self.event_queue.get_nowait()
-                        self.event_queue.put_nowait(event)
-                    except Exception:
-                        pass
-            for button in new_buttons - self.current_buttons:
-                self.press_counts[button] = self.press_counts.get(button, 0) + 1
-                event = {"button": button, "pressed": True, "timestamp": timestamp}
-                try:
-                    self.event_queue.put_nowait(event)
-                except queue.Full:
-                    try:
-                        self.event_queue.get_nowait()
-                        self.event_queue.put_nowait(event)
-                    except Exception:
-                        pass
-            self.current_buttons = new_buttons
-
+            # Each interface is its own controller slot, so a second controller can't overwrite the first one's buttons.
+            self._fd_buttons[fd] = names
+            held = set().union(*self._fd_buttons.values())
+            for name in held - self.current_buttons:
+                self.press_counts[name] = self.press_counts.get(name, 0) + 1
+            self.current_buttons = held
         self.last_buttons = buttons
-
-    def get_events(self, max_events=10):
-        events = []
-        with self.lock:
-            for _ in range(max_events):
-                try:
-                    events.append(self.event_queue.get_nowait())
-                except queue.Empty:
-                    break
-        return events
 
     def get_button_state(self):
         with self.lock:
@@ -1014,8 +948,8 @@ class TritonHidrawMonitor:
                 "running": self.running,
                 "initialized": self.initialized,
                 "device_paths": list(self.device_paths),
+                "input_paths": [self._fd_paths.get(fd) for fd in list(self._input_seen)],
                 "error_count": self.error_count,
-                "queue_size": self.event_queue.qsize(),
                 "current_buttons": list(self.current_buttons),
                 "last_buttons": hex(self.last_buttons),
             }
@@ -1031,10 +965,7 @@ try:
     EVDEV_AVAILABLE = True
 except ImportError as e:
     EVDEV_AVAILABLE = False
-    # The dependency bundle ships evdev built for one Python version; when
-    # Decky's embedded Python differs (3.14 vs the bundle's 3.11 as of
-    # 2026-11) its C extension cannot load. Only external gamepads need it;
-    # the Deck's own buttons are read over hidraw.
+    # Only external gamepads and keyboards need it; the Deck's own buttons are read over hidraw
     logger.info(
         f"External gamepad support off: bundled evdev does not load on Python "
         f"{sys.version_info.major}.{sys.version_info.minor} ({e})"
@@ -1331,6 +1262,544 @@ class EvdevGamepadMonitor:
             }
 
 
+class CustomBindingMonitor:
+    # One monitor for all custom bindings; each reports its own token (CUSTOM_SHORTCUT / CUSTOM_PAUSE / CUSTOM_TOGGLE / CUSTOM_RETRY).
+    SCAN_INTERVAL = 1.0
+
+    # The settings call both sides just Ctrl, Alt, Shift or Meta, so either one has to work.
+    OTHER_SIDE = {29: 97, 97: 29, 56: 100, 100: 56, 42: 54, 54: 42, 125: 126, 126: 125}
+
+    def __init__(self, controller_state_fn=None):
+        self.running = False
+        self.thread = None
+        self.lock = threading.Lock()
+        self.current_buttons = set()
+        self.press_counts = {}
+        self._bindings = {}          # token -> descriptor dict
+        self._bindings_dirty = True
+        self._evdev_devices = {}
+        self._last_scan = 0
+        self._seen_nodes = None
+        self._controller_state_fn = controller_state_fn
+        logger.debug("CustomBindingMonitor initialized")
+
+    def set_bindings(self, bindings):
+        clean = {t: d for t, d in (bindings or {}).items() if isinstance(d, dict)}
+        with self.lock:
+            self._bindings = clean
+            self._bindings_dirty = True
+
+    # Back-compat single-binding entry point (main shortcut).
+    def set_descriptor(self, descriptor):
+        self.set_bindings({"CUSTOM_SHORTCUT": descriptor} if isinstance(descriptor, dict) else {})
+
+    def start(self):
+        if self.running:
+            return True
+        self.running = True
+        self.thread = threading.Thread(target=self._monitor_loop, daemon=True)
+        self.thread.start()
+        logger.info("CustomBindingMonitor started")
+        return True
+
+    def stop(self):
+        self.running = False
+        if self.thread is not None:
+            self.thread.join(timeout=2.0)
+            self.thread = None
+        self._close_all()
+        logger.info("CustomBindingMonitor stopped")
+
+    def _close_all(self):
+        for dev in list(self._evdev_devices.values()):
+            try:
+                dev.close()
+            except Exception:
+                pass
+        self._evdev_devices = {}
+        self._last_scan = 0
+        self._seen_nodes = None
+
+    def _monitor_loop(self):
+        logger.info("CustomBindingMonitor loop started")
+        while self.running:
+            with self.lock:
+                if self._bindings_dirty:
+                    self._bindings_dirty = False
+                    self._close_all()
+                    self.current_buttons = set()
+                bindings = dict(self._bindings)
+            evdev_b = {t: d for t, d in bindings.items() if d.get("kind") == "evdev"}
+            token_b = {t: d for t, d in bindings.items() if d.get("kind") == "tokens"}
+            try:
+                matched = set()
+                if evdev_b:
+                    matched |= self._poll_evdev(evdev_b)
+                if token_b:
+                    matched |= self._poll_tokens(token_b)
+                if not evdev_b and not token_b:
+                    time.sleep(0.2)
+                with self.lock:
+                    for token in matched - self.current_buttons:
+                        self.press_counts[token] = self.press_counts.get(token, 0) + 1
+                    self.current_buttons = matched
+            except Exception as e:
+                logger.debug(f"CustomBindingMonitor loop error: {e}")
+                time.sleep(0.2)
+        self._close_all()
+        logger.info("CustomBindingMonitor loop ended")
+
+    def _poll_evdev(self, evdev_bindings):
+        all_codes = set()
+        for d in evdev_bindings.values():
+            for code in d.get("codes", []):
+                all_codes |= {code, self.OTHER_SIDE.get(code, code)}
+        if not all_codes or not EVDEV_AVAILABLE:
+            time.sleep(0.2)
+            return set()
+        now = time.monotonic()
+        if now - self._last_scan >= self.SCAN_INTERVAL:
+            self._scan_evdev(all_codes)
+            self._last_scan = now
+        if not self._evdev_devices:
+            time.sleep(0.2)
+            return set()
+        fds = [dev.fd for dev in self._evdev_devices.values()]
+        try:
+            r, _, _ = select.select(fds, [], [], 0.05)
+        except (OSError, ValueError):
+            self._close_all()
+            return set()
+        for fd in r:
+            dev = self._evdev_devices.get(fd)
+            if dev is None:
+                continue
+            try:
+                for _ in dev.read():
+                    pass
+            except OSError:
+                self._drop_evdev(fd)
+            except Exception:
+                pass
+        held = set()
+        for dev in list(self._evdev_devices.values()):
+            try:
+                held.update(dev.active_keys())
+            except OSError:
+                self._drop_evdev(dev.fd)
+            except Exception:
+                pass
+        matched = set()
+        for token, d in evdev_bindings.items():
+            codes = set(d.get("codes", []))
+            if codes and all(self._is_down(code, codes, held) for code in codes):
+                matched.add(token)
+        return matched
+
+    # A binding made of both sides, like the two Shift keys together, still needs both.
+    def _is_down(self, code, codes, held):
+        other = self.OTHER_SIDE.get(code)
+        return code in held or (other in held and other not in codes)
+
+    def _poll_tokens(self, token_bindings):
+        if self._controller_state_fn is None:
+            time.sleep(0.2)
+            return set()
+        try:
+            current = set(self._controller_state_fn())
+        except Exception:
+            current = set()
+        matched = set()
+        for token, d in token_bindings.items():
+            names = set(d.get("names", []))
+            if names and names.issubset(current):
+                matched.add(token)
+        time.sleep(0.03)
+        return matched
+
+    def _scan_evdev(self, codes):
+        open_paths = {dev.path for dev in self._evdev_devices.values()}
+        try:
+            # The inode tells a new device from the one that had the same path before.
+            nodes = {(path, os.stat(path).st_ino) for path in evdev.list_devices()}
+        except Exception:
+            return
+        if nodes == self._seen_nodes:
+            return
+        self._seen_nodes = nodes
+        for path, _ in nodes:
+            if path in open_paths:
+                continue
+            try:
+                dev = evdev.InputDevice(path)
+            except Exception:
+                self._seen_nodes = None
+                continue
+            try:
+                caps = set(dev.capabilities().get(evdev.ecodes.EV_KEY, []))
+            except Exception:
+                caps = set()
+            if codes & caps:
+                self._evdev_devices[dev.fd] = dev
+                logger.info(f"CustomBindingMonitor: watching evdev '{dev.name}' for custom binding")
+            else:
+                try:
+                    dev.close()
+                except Exception:
+                    pass
+
+    def _drop_evdev(self, fd):
+        self._seen_nodes = None
+        dev = self._evdev_devices.pop(fd, None)
+        if dev:
+            try:
+                dev.close()
+            except Exception:
+                pass
+
+    def get_button_state(self):
+        with self.lock:
+            return list(self.current_buttons)
+
+    def get_press_counts(self):
+        with self.lock:
+            return dict(self.press_counts)
+
+    def get_status(self):
+        with self.lock:
+            bindings = {t: (d.get("label") if isinstance(d, dict) else None) for t, d in self._bindings.items()}
+            current = list(self.current_buttons)
+        return {
+            "running": self.running,
+            "bindings": bindings,
+            "evdev_available": EVDEV_AVAILABLE,
+            "current_buttons": current,
+        }
+
+
+class ButtonCalibrator:
+    """Button capture for the window that asks to hold a button"""
+
+    HOLD_SEC = 2.0
+    RELEASE_SEC = 0.12
+    DEBOUNCE_SEC = 0.15
+    KEEPALIVE_SEC = 5.0
+    RESCAN_SEC = 1.0
+
+    MODS = {29: "Ctrl", 97: "Ctrl", 56: "Alt", 100: "Alt",
+            42: "Shift", 54: "Shift", 125: "Meta", 126: "Meta"}
+
+    # Keys whose system name says little to a reader, like KP1 or 102ND.
+    KEY_NAMES = {12: "-", 13: "=", 26: "[", 27: "]", 39: ";", 40: "'", 41: "`", 43: "\\", 51: ",", 52: ".", 53: "/", 86: "<",
+                 71: "Num 7", 72: "Num 8", 73: "Num 9", 75: "Num 4", 76: "Num 5", 77: "Num 6", 79: "Num 1", 80: "Num 2",
+                 81: "Num 3", 82: "Num 0", 55: "Num *", 74: "Num -", 78: "Num +", 83: "Num .", 96: "Num Enter", 98: "Num /",
+                 58: "Caps Lock", 69: "Num Lock", 70: "Scroll Lock", 99: "Print Screen", 104: "Page Up", 109: "Page Down",
+                 113: "Mute", 114: "Volume Down", 115: "Volume Up", 127: "Menu"}
+
+    # Controller token set -> frontend InputMode value
+    TOKEN_SET_TO_MODE = {
+        frozenset(["L4"]): 0,
+        frozenset(["R4"]): 1,
+        frozenset(["L5"]): 2,
+        frozenset(["R5"]): 3,
+        frozenset(["L3"]): 7,
+        frozenset(["R3"]): 8,
+        frozenset(["L4", "R4"]): 4,
+        frozenset(["L5", "R5"]): 5,
+        frozenset(["L3", "R3"]): 9,
+        frozenset(["LEFT_PAD_TOUCH", "RIGHT_PAD_TOUCH"]): 6,
+    }
+
+    _PAD_TOUCH_TOKENS = frozenset(["LEFT_PAD_TOUCH", "RIGHT_PAD_TOUCH"])
+
+    def __init__(self, controller_state_fn):
+        self.lock = threading.Lock()
+        self.thread = None
+        self.running = False
+        self.phase = "IDLE"
+        self.detected = None
+        self.label = None
+        self.matched_input_mode = None
+        self.pressed_label = ""
+        self.progress = 0.0
+        self.last_poll = 0
+        self._controller_state_fn = controller_state_fn
+        self._evdev_devices = {}
+        self._baseline_keys = set()
+        self._resting_pads = set()
+
+    def start(self):
+        self._teardown()
+        self._resting_pads = set(self._controller_state_fn()) & self._PAD_TOUCH_TOKENS
+        with self.lock:
+            self.phase = "WAITING"
+            self.detected = None
+            self.label = None
+            self.matched_input_mode = None
+            self.pressed_label = ""
+            self.progress = 0.0
+            self.last_poll = time.monotonic()
+        self.running = True
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+        return True
+
+    def cancel(self):
+        self._teardown()
+        with self.lock:
+            if self.phase not in ("DONE", "DETECTED"):
+                self.phase = "CANCELLED"
+
+    def _teardown(self):
+        self.running = False
+        if self.thread is not None:
+            self.thread.join(timeout=2.0)
+            self.thread = None
+        self._close_all()
+
+    def get_state(self):
+        with self.lock:
+            self.last_poll = time.monotonic()
+            return {
+                "phase": self.phase,
+                "descriptor": self.detected,
+                "label": self.label,
+                "matched_input_mode": self.matched_input_mode,
+                "pressed": self.pressed_label,
+                "progress": round(self.progress, 2),
+            }
+
+    def _run(self):
+        try:
+            self._open_keyboards()
+            self._baseline_keys = self._held_keys()  # ignore any key already down at open
+            if not self.running:
+                return
+            self._do_capture()
+        except Exception as e:
+            logger.error(f"ButtonCalibrator error: {e}")
+            with self.lock:
+                if self.phase not in ("DONE", "DETECTED"):
+                    self.phase = "TIMEOUT"
+        finally:
+            self.running = False
+            self._close_all()
+
+    def _open_keyboards(self):
+        if not EVDEV_AVAILABLE:
+            return
+        try:
+            paths = evdev.list_devices()
+        except Exception:
+            return
+        open_paths = {d.path for d in self._evdev_devices.values()}
+        for p in paths:
+            if p in open_paths:
+                continue
+            try:
+                d = evdev.InputDevice(p)
+            except Exception:
+                continue
+            try:
+                caps = set(d.capabilities().get(evdev.ecodes.EV_KEY, []))
+            except Exception:
+                caps = set()
+            if evdev.ecodes.KEY_A in caps:
+                self._evdev_devices[d.fd] = d
+            else:
+                try:
+                    d.close()
+                except Exception:
+                    pass
+
+    def _do_capture(self):
+        held_cand = None
+        held_since = 0
+        last_seen = 0
+        release_since = None
+        last_scan = time.monotonic()
+        while self.running:
+            # A Bluetooth keyboard that was asleep connects only after a key on it is pressed.
+            if time.monotonic() - last_scan >= self.RESCAN_SEC:
+                last_scan = time.monotonic()
+                self._open_keyboards()
+            cand, pressed_label = self._sample()
+            now = time.monotonic()
+            with self.lock:
+                phase = self.phase
+                self.pressed_label = pressed_label
+                stale = (now - self.last_poll) > self.KEEPALIVE_SEC
+
+            # Modal stopped polling (closed) - cancel rather than run forever
+            if stale:
+                with self.lock:
+                    if self.phase not in ("DONE", "DETECTED"):
+                        self.phase = "CANCELLED"
+                return
+
+            if phase == "WAITING":
+                if cand is not None and cand == held_cand:
+                    last_seen = now
+                elif held_cand is not None and cand is not None and now - last_seen < self.DEBOUNCE_SEC:
+                    pass
+                else:
+                    held_cand = cand
+                    held_since = now
+                    last_seen = now
+                if held_cand is not None:
+                    prog = min(1.0, (now - held_since) / self.HOLD_SEC)
+                    with self.lock:
+                        self.progress = prog
+                    if prog >= 1.0:
+                        self._capture(held_cand)
+                else:
+                    with self.lock:
+                        self.progress = 0.0
+            elif phase == "DETECTED":
+                # A thumb still resting on a pad must not hold up the saving.
+                if cand is None or not cand[1] & held_cand[1]:
+                    if release_since is None:
+                        release_since = now
+                    elif now - release_since >= self.RELEASE_SEC:
+                        with self.lock:
+                            self.phase = "DONE"
+                        return
+                else:
+                    release_since = None
+            time.sleep(0.03)
+
+    def _capture(self, cand):
+        if cand[0] == "controller":
+            token_set = cand[1]
+            label = self._token_label(token_set)
+            mode = self.TOKEN_SET_TO_MODE.get(token_set)
+            with self.lock:
+                self.label = label
+                if mode is not None:
+                    self.matched_input_mode = mode
+                    self.detected = None
+                else:
+                    self.matched_input_mode = None
+                    self.detected = {"kind": "tokens", "names": sorted(token_set), "label": label}
+                self.phase = "DETECTED"
+        else:
+            codes = sorted(cand[1])
+            label = self._evdev_label(codes)
+            with self.lock:
+                self.detected = {"kind": "evdev", "codes": codes, "label": label}
+                self.matched_input_mode = None
+                self.label = label
+                self.phase = "DETECTED"
+
+    def _sample(self):
+        try:
+            tokens = set(self._controller_state_fn())
+        except Exception:
+            tokens = set()
+        tokens.discard("CUSTOM_SHORTCUT")
+        # A thumb that was already on a pad when the window opened is not a choice, so the pad counts only once it was let go.
+        self._resting_pads &= tokens
+        tokens -= self._resting_pads
+        keys = {k for k in (self._held_keys() - self._baseline_keys) if k < 0x100}
+        # A thumb resting on a pad during calibration would otherwise end up inside the binding, or win over the key.
+        if keys or tokens - self._PAD_TOUCH_TOKENS:
+            tokens -= self._PAD_TOUCH_TOKENS
+
+        labels = []
+        if tokens:
+            labels.append(self._token_label(frozenset(tokens)))
+        if keys:
+            labels.append(self._evdev_label(sorted(keys)))
+        pressed_label = " , ".join(labels)
+
+        cand = None
+        if tokens:
+            cand = ("controller", frozenset(tokens))
+        elif keys:
+            cand = ("keyboard", frozenset(keys))
+        return cand, pressed_label
+
+    def _held_keys(self):
+        self._drain_evdev()
+        held = set()
+        for d in list(self._evdev_devices.values()):
+            try:
+                held.update(d.active_keys())
+            except OSError:
+                self._drop_evdev(d.fd)
+            except Exception:
+                pass
+        return held
+
+    def _drain_evdev(self):
+        fds = [d.fd for d in self._evdev_devices.values()]
+        if not fds:
+            return
+        try:
+            r, _, _ = select.select(fds, [], [], 0)
+        except (OSError, ValueError):
+            return
+        for fd in r:
+            d = self._evdev_devices.get(fd)
+            if d is None:
+                continue
+            try:
+                for _ in d.read():
+                    pass
+            except OSError:
+                self._drop_evdev(fd)
+            except Exception:
+                pass
+
+    def _token_label(self, tokens):
+        pretty = {"LEFT_PAD_TOUCH": "Left Pad Touch", "RIGHT_PAD_TOUCH": "Right Pad Touch"}
+        return " + ".join(pretty.get(t, t) for t in sorted(tokens))
+
+    def _code_name(self, code):
+        try:
+            name = evdev.ecodes.bytype[evdev.ecodes.EV_KEY].get(code)
+        except Exception:
+            name = None
+        if isinstance(name, (list, tuple)):
+            name = name[0]
+        return name or f"CODE_{code}"
+
+    def _evdev_label(self, codes):
+        mod_parts = []
+        other_parts = []
+        for c in codes:
+            if c in self.MODS:
+                if self.MODS[c] not in mod_parts:
+                    mod_parts.append(self.MODS[c])
+            elif c in self.KEY_NAMES:
+                other_parts.append(self.KEY_NAMES[c])
+            else:
+                nm = self._code_name(c)
+                for pfx in ("KEY_", "BTN_"):
+                    if nm.startswith(pfx):
+                        nm = nm[len(pfx):]
+                other_parts.append(nm.replace("_", " ").title())
+        parts = mod_parts + other_parts
+        return " + ".join(parts) if parts else "Key"
+
+    def _drop_evdev(self, fd):
+        d = self._evdev_devices.pop(fd, None)
+        if d:
+            try:
+                d.close()
+            except Exception:
+                pass
+
+    def _close_all(self):
+        for d in list(self._evdev_devices.values()):
+            try:
+                d.close()
+            except Exception:
+                pass
+        self._evdev_devices = {}
+        self._baseline_keys = set()
+
+
 class SettingsManager:
     def __init__(self, name, settings_directory):
         self.settings_path = os.path.join(settings_directory, f"{name}.json")
@@ -1400,28 +1869,59 @@ def get_cmd_output(cmd, log=True):
 
 
 def get_all_children(pid: int) -> list[str]:
-    pids = []
-    tmpPids = [str(pid)]
     try:
-        while tmpPids:
-            ppid = tmpPids.pop(0)
-            cmd = ["ps", "--ppid", ppid, "-o", "pid="]
-            with subprocess.Popen(cmd, stdout=subprocess.PIPE) as p:
-                lines = p.stdout.readlines()
-
-            for chldPid in lines:
-                if isinstance(chldPid, bytes):
-                    chldPid = chldPid.decode('utf-8')
-                chldPid = chldPid.strip()
-                if not chldPid:
-                    continue
-                pids.append(chldPid)
-                tmpPids.append(chldPid)
-
-        return pids
+        # One listing for all, because asking ps about every process on its own would delay the pause.
+        listing = subprocess.run(["ps", "-eo", "pid=,ppid="], stdout=subprocess.PIPE, text=True).stdout
     except Exception as e:
         logger.error(f"Error finding child processes for pid {pid}: {e}")
-        return pids
+        return []
+    children = {}
+    for line in listing.splitlines():
+        child, parent = line.split()
+        children.setdefault(parent, []).append(child)
+    pids = []
+    parents = [str(pid)]
+    while parents:
+        found = children.get(parents.pop(0), [])
+        pids += found
+        parents += found
+    return pids
+
+
+def signal_pids(pids, sig):
+    delivered = 0
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+            delivered += 1
+        except ProcessLookupError:
+            pass
+        except OSError as e:
+            logger.error(f"Could not send {sig.name} to pid {pid}: {e}")
+    return delivered
+
+
+def _png_dimensions(image_path):
+    try:
+        with open(image_path, "rb") as f:
+            header = f.read(24)
+        if len(header) == 24 and header[:8] == b"\x89PNG\r\n\x1a\n":
+            return int.from_bytes(header[16:20], "big"), int.from_bytes(header[20:24], "big")
+    except OSError:
+        pass
+    return 0, 0
+
+
+def _png_complete(image_path):
+    w, h = _png_dimensions(image_path)
+    if not w or not h:
+        return False
+    try:
+        with open(image_path, "rb") as f:
+            f.seek(-8, os.SEEK_END)
+            return f.read(8) == b"IEND\xae\x42\x60\x82"
+    except OSError:
+        return False
 
 
 def get_base64_image(image_path):
@@ -1447,39 +1947,141 @@ def get_base64_image(image_path):
         return ""
 
 
+def _png_chunk(tag, data):
+    return len(data).to_bytes(4, "big") + tag + data + zlib.crc32(tag + data).to_bytes(4, "big")
+
+
+def encode_png_rgb(frame, width, height, level=9):
+    # raw RGB, no alpha: PNG color type 2, filter 0 on every row
+    signature = b"\x89PNG\r\n\x1a\n"
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    row = width * 3
+    filtered = b"".join(b"\x00" + frame[i * row:(i + 1) * row] for i in range(height))
+    idat = zlib.compress(filtered, level)
+    return signature + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
+
+
+def dtraw_to_png(raw_path, png_path, level=1):
+    """Re-encode the helper's DTRW frame as a PNG; returns (width, height) or None."""
+    try:
+        with open(raw_path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        logger.warning(f"live frame read failed: {e}")
+        return None
+    if data[:4] != b"DTRW" or len(data) < 12:
+        return None
+    width, height = struct.unpack("<II", data[4:12])
+    rgba = bytearray(data[12:12 + width * height * 4])
+    if not width or not height or len(rgba) != width * height * 4:
+        return None
+    # Deleting every fourth byte runs in C, any per-pixel loop here would take seconds.
+    del rgba[3::4]
+    png = encode_png_rgb(rgba, width, height, level)
+    try:
+        with open(png_path, "wb") as f:
+            f.write(png)
+    except OSError as e:
+        logger.warning(f"live frame write failed: {e}")
+        return None
+    if len(png) > 10_000_000:
+        logger.warning(f"live frame PNG is {len(png)} bytes, cloud OCR may reject it")
+    return width, height
+
+
+def max_channel_stddev(frame, width, height):
+    total = width * height
+    step = max(1, total // 16000)
+    sums = [0, 0, 0]
+    squares = [0, 0, 0]
+    n = 0
+    for p in range(0, total, step):
+        base = p * 3
+        for c in range(3):
+            v = frame[base + c]
+            sums[c] += v
+            squares[c] += v * v
+        n += 1
+    worst = 0.0
+    for c in range(3):
+        mean = sums[c] / n
+        var = squares[c] / n - mean * mean
+        if var > worst:
+            worst = var
+    return worst ** 0.5
+
+
 class Plugin:
     _filepath: str = None
-    _screenshotPath: str = "/tmp/decky-translator"  # Temporary directory for screenshots (deleted after OCR)
+    _screenshotPath: str = "/tmp/deckimasu"  # Temporary directory for screenshots (deleted after OCR)
     _settings = None
     _input_language: str = "auto"  # Default to auto-detect
     _target_language: str = "en"
-    _input_mode: int = 0  # 0 = both touchpads, 1 = left touchpad, 2 = right touchpad
+    _input_mode: int = 0  # InputMode.L4_BUTTON in src/Input.tsx
     _hold_time_translate: int = 1000  # Default to 1 second
     _hold_time_dismiss: int = 500  # Default to 0.5 seconds for dismissal
     _confidence_threshold: float = 0.6  # Default confidence threshold
     _rapidocr_confidence: float = 0.5  # RapidOCR-specific confidence threshold (0.0-1.0)
     _rapidocr_box_thresh: float = 0.5  # RapidOCR detection box threshold (0.0-1.0)
     _rapidocr_unclip_ratio: float = 1.6  # RapidOCR box expansion ratio (1.0-3.0)
-    _rapidocr_persistent_mode: bool = False  # Keep RapidOCR worker alive between requests
-    _chromescreenai_persistent_mode: bool = False  # Keep Chrome Screen AI worker alive between requests
-    _ct2_persistent_mode: bool = False  # Keep CT2/NLLB worker alive between requests
+    _ct2_model: str = "nllb"
     _pause_game_on_overlay: bool = False  # Default to not pausing game on overlay
+    _stopped_pids: list = []  # Processes pause_game froze and resume_game has not released yet
     _quick_toggle_enabled: bool = False  # Default to disabled for quick toggle
+
+    # Live motion-gate state; the gate watches the composited worker stream, base-plane phase-2 shots never feed back into it
+    _live_prev_sig: bytes = None
+    _live_anchor_sig: bytes = None
+    _live_warmup: int = 0
+    _live_in_motion: bool = False
+    _live_motion_ticks: int = 0
+    _live_stable_count: int = 0
+    _live_last_clean_md5: str = None
+    _live_last_frame_stamp: int = 0
+    _live_last_capture_seq: int = -1
+    _live_sig_at_capture: bytes = None
+    _LIVE_WARMUP_TICKS: int = 4
+    _live_watchdog_task = None
+    _engines_task = None
+    _engines_changed: bool = False
+    # Settings that decide which engines stay in memory or how they were started
+    _ENGINE_KEYS = frozenset((
+        "enabled", "ocr_provider", "translation_mode", "translation_provider", "ct2_model",
+        "rapidocr_confidence", "rapidocr_box_thresh", "rapidocr_unclip_ratio",
+    ))
+    _live_last_activity: float = 0.0
+    _live_inflight: int = 0
+    # The picture that is being read before the page has asked for it, and its reading.
+    _early_read = (None, None)
+    # [index, region] of the labels that have their text while the others are still being translated.
+    _labels_ready = ()
+    _ink_words_lock = asyncio.Lock()
+    _LIVE_SESSION_TIMEOUT_S: float = 30.0
+    _live_session_lock = None
 
     # Hidraw button monitor
     _hidraw_monitor: HidrawButtonMonitor = None
     _evdev_monitor: EvdevGamepadMonitor = None
     _triton_monitor: TritonHidrawMonitor = None
+    _custom_monitor: CustomBindingMonitor = None
+    _custom_binding = None
+    _pause_custom_binding = None
+    _toggle_custom_binding = None
+    _retry_custom_binding = None
+    _calibrator = None
 
     # Provider system
     _provider_manager: ProviderManager = None
     _use_free_providers: bool = True  # Default to free providers (no API key needed)
+    _chosen_ocr_provider: str = "chromescreenai"  # The user's pick, while _ocr_provider is the one that reads in the current mode
     _ocr_provider: str = "chromescreenai"  # "rapidocr" (RapidOCR), "ocrspace" (OCR.space), or "googlecloud" (Google Cloud)
     _translation_provider: str = "freegoogle"  # "freegoogle" or "googlecloud"
 
     # Translation cache
     _translation_cache: TranslationCache = None
     _translation_cache_enabled: bool = True
+    _translation_mode: str = "screenshot"
+
     # Incognito: new translations stay in RAM only, nothing about what was read is written to disk
     _incognito: bool = False
     _session_cache: SessionCache = None
@@ -1492,7 +2094,7 @@ class Plugin:
     _google_vision_api_key: str = ""
     _google_translate_api_key: str = ""
     _gemini_api_key: str = ""
-    _gemini_model: str = "gemini-3.5-flash-lite"
+    _gemini_model: str = GEMINI_DEFAULT_MODEL
 
     _has_pngenc = None
     _fallback_dims = None
@@ -1502,7 +2104,7 @@ class Plugin:
     def _load_session_env(self):
         # plugin_loader.service starts at boot with no graphical env
         uid = os.getuid()
-        desktop_comms = {'plasmashell', 'kwin_wayland', 'kwin_x11', 'gnome-shell', 'sway', 'Hyprland', 'gamescope'}
+        desktop_comms = {'plasmashell', 'kwin_wayland', 'kwin_x11', 'gnome-shell', 'sway', 'Hyprland'}
         for proc_path in glob.glob('/proc/[0-9]*'):
             try:
                 if os.stat(proc_path).st_uid != uid:
@@ -1524,17 +2126,9 @@ class Plugin:
             return result
         return {}
 
-    def _clean_system_binary_env(self, env):
-        clean = dict(env)
-        for k in ("LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONHOME", "PYTHONPATH", "_MEIPASS", "_MEIPASS2"):
-            clean.pop(k, None)
-        orig = env.get("LD_LIBRARY_PATH_ORIG")
-        if orig:
-            clean["LD_LIBRARY_PATH"] = orig
-        return clean
-
     async def _select_capture_backend(self, env):
-        has_video_source = False
+        # Webcams are Video/Source nodes too, so only gamescope's own name will do.
+        has_gamescope = False
         try:
             proc = await asyncio.create_subprocess_exec(
                 '/usr/bin/pw-dump', stdout=PIPE, stderr=PIPE, env=env
@@ -1543,13 +2137,13 @@ class Plugin:
             nodes = json.loads(out)
             for n in nodes:
                 props = (n.get('info') or {}).get('props') or {}
-                if props.get('media.class') == 'Video/Source':
-                    has_video_source = True
+                if props.get('media.class') == 'Video/Source' and props.get('node.name') == 'gamescope':
+                    has_gamescope = True
                     break
         except Exception as e:
             logger.warning(f"pw-dump backend probe failed: {e}")
 
-        if has_video_source:
+        if has_gamescope:
             backend = "pipewire"
         elif "KDE" in env.get("XDG_CURRENT_DESKTOP", "") and os.path.exists("/usr/bin/spectacle"):
             backend = "spectacle"
@@ -1568,24 +2162,17 @@ class Plugin:
             )
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=2.0)
             nodes = json.loads(out)
-            gamescope_dims = None
-            first_dims = None
             for n in nodes:
                 info = n.get('info') or {}
                 props = info.get('props') or {}
-                if props.get('media.class') != 'Video/Source':
+                if props.get('media.class') != 'Video/Source' or props.get('node.name') != 'gamescope':
                     continue
                 for fmt in (info.get('params') or {}).get('EnumFormat', []):
                     sz = fmt.get('size') or {}
                     w, h = sz.get('width'), sz.get('height')
-                    if not (w and h):
-                        continue
-                    if props.get('node.name') == 'gamescope':
-                        gamescope_dims = (w, h)
-                    if first_dims is None:
-                        first_dims = (w, h)
-                    break
-            return gamescope_dims or first_dims
+                    if w and h:
+                        return (w, h)
+            return None
         except Exception as e:
             logger.warning(f"pw-dump dimension probe failed: {e}")
             return None
@@ -1610,23 +2197,13 @@ class Plugin:
                 self._target_language = value
             elif key == "input_language":
                 self._input_language = value
+                if self._provider_manager:
+                    self._provider_manager.set_ocr_language(value)
             elif key == "input_mode":
                 self._input_mode = value
             elif key == "enabled":
                 if self._provider_manager:
-                    self._provider_manager.set_workers_enabled(bool(value))
-                    if value:
-                        if self._rapidocr_persistent_mode:
-                            self._provider_manager.resume_rapidocr_worker()
-                        if self._chromescreenai_persistent_mode:
-                            self._provider_manager.resume_chromescreenai_worker()
-                        if self._ct2_persistent_mode:
-                            self._provider_manager.resume_ct2_worker()
-                    else:
-                        self._provider_manager.stop_rapidocr_worker()
-                        self._provider_manager.stop_chromescreenai_worker()
-                        self._provider_manager.stop_ct2_worker()
-                        self._provider_manager.stop_quickmt_worker()
+                    self._provider_manager.set_plugin_on(value)
             elif key == "google_api_key":
                 # Single API key for both Vision and Translate
                 self._google_vision_api_key = value
@@ -1686,49 +2263,36 @@ class Plugin:
                 self._rapidocr_unclip_ratio = value
                 if self._provider_manager:
                     self._provider_manager.set_rapidocr_unclip_ratio(value)
-            elif key == "rapidocr_persistent_mode":
-                self._rapidocr_persistent_mode = bool(value)
+            elif key == "ct2_model":
+                self._ct2_model = value
                 if self._provider_manager:
-                    plugin_enabled = self._settings.get_setting("enabled", True)
-                    self._provider_manager.set_rapidocr_persistent_mode(
-                        self._rapidocr_persistent_mode,
-                        apply_to_provider=plugin_enabled,
-                    )
-                    if not plugin_enabled and not self._rapidocr_persistent_mode:
-                        self._provider_manager.stop_rapidocr_worker()
-            elif key == "chromescreenai_persistent_mode":
-                self._chromescreenai_persistent_mode = bool(value)
-                if self._provider_manager:
-                    plugin_enabled = self._settings.get_setting("enabled", True)
-                    self._provider_manager.set_chromescreenai_persistent_mode(
-                        self._chromescreenai_persistent_mode,
-                        apply_to_provider=plugin_enabled,
-                    )
-                    if not plugin_enabled and not self._chromescreenai_persistent_mode:
-                        self._provider_manager.stop_chromescreenai_worker()
-            elif key == "ct2_persistent_mode":
-                self._ct2_persistent_mode = bool(value)
-                if self._provider_manager:
-                    plugin_enabled = self._settings.get_setting("enabled", True)
-                    self._provider_manager.set_ct2_persistent_mode(
-                        self._ct2_persistent_mode,
-                        apply_to_provider=plugin_enabled,
-                    )
-                    if not plugin_enabled and not self._ct2_persistent_mode:
-                        self._provider_manager.stop_ct2_worker()
+                    # Unloading waits on any translation holding the worker lock, so keep it off the event loop.
+                    await asyncio.to_thread(self._provider_manager.set_ct2_model, value)
             elif key == "pause_game_on_overlay":
                 self._pause_game_on_overlay = value
             elif key == "quick_toggle_enabled":
                 self._quick_toggle_enabled = value
-            elif key == "font_scale":
+            elif key in ("font_scale", "min_text_size", "overlay_controller_navigation"):
                 pass  # frontend-only, just persist to settings file
-            elif key == "min_text_size":
+            elif key in ("border_style", "tab_place"):
+                pass  # frontend-only, just persist to settings file
+            elif key == "show_button_hints":
+                pass  # frontend-only, just persist to settings file
+            elif key in ("hide_kofi", "shortcut_uses"):
+                pass  # frontend-only, just persist to settings file
+            elif key == "label_opacity":
+                pass  # frontend-only, just persist to settings file
+            elif key in ("label_style", "live_label_style"):
                 pass  # frontend-only, just persist to settings file
             elif key == "grouping_power":
                 pass  # frontend-only, just persist to settings file
             elif key == "hide_identical_translations":
                 pass  # frontend-only, just persist to settings file
             elif key == "allow_label_growth":
+                pass  # frontend-only, just persist to settings file
+            elif key == "shorter_translations":
+                pass  # frontend-only, just persist to settings file
+            elif key == "live_keep_translation":
                 pass  # frontend-only, just persist to settings file
             elif key == "translated_text_alignment":
                 pass  # frontend-only, just persist to settings file
@@ -1752,29 +2316,8 @@ class Plugin:
                         translation_provider=self._translation_provider
                     )
             elif key == "ocr_provider":
-                self._ocr_provider = value
-                # Derive use_free_providers for backwards compatibility
-                self._use_free_providers = (value != "googlecloud")
-                # Update provider manager configuration
-                if self._provider_manager:
-                    self._provider_manager.configure(
-                        use_free_providers=self._use_free_providers,
-                        google_api_key=self._google_vision_api_key,
-                        gemini_api_key=self._gemini_api_key,
-                        ocr_provider=value,
-                        translation_provider=self._translation_provider
-                    )
-                    # Don't leave the RapidOCR worker running when the user
-                    # switches providers; resume it if they switch back.
-                    plugin_enabled = self._settings.get_setting("enabled", True)
-                    if value != "rapidocr":
-                        self._provider_manager.stop_rapidocr_worker()
-                    elif plugin_enabled:
-                        self._provider_manager.resume_rapidocr_worker()
-                    if value != "chromescreenai":
-                        self._provider_manager.stop_chromescreenai_worker()
-                    elif plugin_enabled:
-                        self._provider_manager.resume_chromescreenai_worker()
+                self._chosen_ocr_provider = value
+                self._apply_ocr_provider()
             elif key == "translation_provider":
                 self._translation_provider = value
                 # Update provider manager configuration
@@ -1786,38 +2329,87 @@ class Plugin:
                         ocr_provider=self._ocr_provider,
                         translation_provider=value
                     )
-                    plugin_enabled = self._settings.get_setting("enabled", True)
-                    if value != "ct2":
-                        self._provider_manager.stop_ct2_worker()
-                    elif plugin_enabled:
-                        self._provider_manager.resume_ct2_worker()
-                    if value != "quickmt":
-                        self._provider_manager.stop_quickmt_worker()
             elif key == "translation_cache_enabled":
                 self._translation_cache_enabled = bool(value)
             elif key == "incognito":
                 self._set_incognito(bool(value))
-            elif key == "ntfy_server_url":
-                pass  # persisted below, read fresh in send_ntfy_notification
-            elif key == "ntfy_topic":
-                pass  # persisted below, read fresh in send_ntfy_notification
-            elif key == "ntfy_token":
-                pass  # persisted below, read fresh in send_ntfy_notification
-            elif key == "ntfy_word_link":
-                pass  # persisted below, read fresh in send_ntfy_word
+            elif key in ("ntfy_server_url", "ntfy_topic", "ntfy_token", "ntfy_word_link"):
+                pass  # persisted below, read fresh when something is sent
             elif key == "dictionary_auto_update_days":
                 if self._dictionary_manager:
                     self._dictionary_manager.auto_update(value)
-            elif key == "overlay_controller_navigation":
-                pass  # persisted below, used by the frontend only
+            elif key == "custom_binding":
+                self._custom_binding = value
+                if self._custom_monitor:
+                    self._custom_monitor.set_bindings(self._build_custom_bindings())
+            elif key == "pause_custom_binding":
+                self._pause_custom_binding = value
+                if self._custom_monitor:
+                    self._custom_monitor.set_bindings(self._build_custom_bindings())
+            elif key == "toggle_custom_binding":
+                self._toggle_custom_binding = value
+                if self._custom_monitor:
+                    self._custom_monitor.set_bindings(self._build_custom_bindings())
+            elif key == "retry_custom_binding":
+                self._retry_custom_binding = value
+                if self._custom_monitor:
+                    self._custom_monitor.set_bindings(self._build_custom_bindings())
+            elif key in ("pause_button", "toggle_labels_button", "retry_button"):
+                pass  # matched on the frontend; just needs to persist
+            elif key == "translation_mode":
+                self._translation_mode = value
+                if self._provider_manager:
+                    self._provider_manager.set_live_mode(value == "live")
+                self._apply_ocr_provider()
             else:
                 logger.warning(f"Unknown setting key: {key}")
 
-            return self._settings.set_setting(key, value)
+            saved = self._settings.set_setting(key, value)
+            if key in self._ENGINE_KEYS:
+                self._update_engines()
+            return saved
         except Exception as e:
             logger.error(f"Error setting {key}: {str(e)}")
             logger.error(traceback.format_exc())
             return False
+
+    def _ocr_provider_for_mode(self):
+        # Live reads with Chrome Screen AI only, so the user's pick waits in the settings until Screenshot is back.
+        return "chromescreenai" if self._translation_mode == "live" else self._chosen_ocr_provider
+
+    def _apply_ocr_provider(self):
+        provider = self._ocr_provider_for_mode()
+        if provider == self._ocr_provider:
+            return
+        self._ocr_provider = provider
+        # Derive use_free_providers for backwards compatibility
+        self._use_free_providers = (provider != "googlecloud")
+        if not self._provider_manager:
+            return
+        self._provider_manager.configure(
+            use_free_providers=self._use_free_providers,
+            google_api_key=self._google_vision_api_key,
+            gemini_api_key=self._gemini_api_key,
+            ocr_provider=provider,
+            translation_provider=self._translation_provider
+        )
+
+    def _update_engines(self):
+        """Loads the engines in use and frees the others in the background. Changes that come in meanwhile are taken together."""
+        if not self._provider_manager:
+            return
+        self._engines_changed = True
+        if self._engines_task is None or self._engines_task.done():
+            self._engines_task = asyncio.create_task(self._run_engine_updates())
+
+    async def _run_engine_updates(self):
+        while self._engines_changed:
+            self._engines_changed = False
+            try:
+                await asyncio.to_thread(self._provider_manager.update_engines)
+            except Exception as e:
+                logger.error(f"Updating the engines failed: {e}")
+                logger.error(traceback.format_exc())
 
     async def get_all_settings(self):
         try:
@@ -1827,7 +2419,7 @@ class Plugin:
                 "input_mode": self._input_mode,
                 "enabled": self._settings.get_setting("enabled", True),
                 "use_free_providers": self._use_free_providers,
-                "ocr_provider": self._ocr_provider,
+                "ocr_provider": self._chosen_ocr_provider,
                 "translation_provider": self._translation_provider,
                 "google_api_key": self._google_vision_api_key,  # Single key for frontend
                 "google_vision_api_key": self._google_vision_api_key,
@@ -1840,30 +2432,45 @@ class Plugin:
                 "rapidocr_confidence": self._settings.get_setting("rapidocr_confidence", 0.5),
                 "rapidocr_box_thresh": self._settings.get_setting("rapidocr_box_thresh", 0.5),
                 "rapidocr_unclip_ratio": self._settings.get_setting("rapidocr_unclip_ratio", 1.6),
-                "rapidocr_persistent_mode": self._settings.get_setting("rapidocr_persistent_mode", False),
-                "chromescreenai_persistent_mode": self._settings.get_setting("chromescreenai_persistent_mode", False),
-                "ct2_persistent_mode": self._settings.get_setting("ct2_persistent_mode", False),
+                "ct2_model": self._ct2_model,
                 "pause_game_on_overlay": self._settings.get_setting("pause_game_on_overlay", False),
                 "quick_toggle_enabled": self._settings.get_setting("quick_toggle_enabled", False),
+                "pause_button": self._settings.get_setting("pause_button", "none"),
+                "toggle_labels_button": self._settings.get_setting("toggle_labels_button", "none"),
+                "pause_custom_binding": self._settings.get_setting("pause_custom_binding", None),
+                "toggle_custom_binding": self._settings.get_setting("toggle_custom_binding", None),
+                "retry_button": self._settings.get_setting("retry_button", "none"),
+                "retry_custom_binding": self._settings.get_setting("retry_custom_binding", None),
+                "translation_mode": self._settings.get_setting("translation_mode", "screenshot"),
                 "debug_mode": self._settings.get_setting("debug_mode", False),
                 "font_scale": self._settings.get_setting("font_scale", 1.0),
-                "min_text_size": self._settings.get_setting("min_text_size", 0),
+                "border_style": self._settings.get_setting("border_style", "round"),
+                "tab_place": self._settings.get_setting("tab_place", "center"),
+                "show_button_hints": self._settings.get_setting("show_button_hints", True),
+                "label_opacity": self._settings.get_setting("label_opacity", 100),
+                "label_style": self._settings.get_setting("label_style", "none"),
+                "live_label_style": self._settings.get_setting("live_label_style", "glass"),
                 "grouping_power": self._settings.get_setting("grouping_power", 0.25),
-                "translated_text_alignment": self._settings.get_setting("translated_text_alignment", "center"),
+                "translated_text_alignment": self._settings.get_setting("translated_text_alignment", "auto"),
                 "translated_text_font_family": self._settings.get_setting("translated_text_font_family", ""),
-                "translated_text_font_style": self._settings.get_setting("translated_text_font_style", "normal"),
+                "translated_text_font_style": self._settings.get_setting("translated_text_font_style", "auto"),
                 "hide_identical_translations": self._settings.get_setting("hide_identical_translations", False),
                 "allow_label_growth": self._settings.get_setting("allow_label_growth", False),
+                "shorter_translations": self._settings.get_setting("shorter_translations", False),
+                "live_keep_translation": self._settings.get_setting("live_keep_translation", False),
                 "custom_recognition_settings": self._settings.get_setting("custom_recognition_settings", False),
                 "translation_cache_enabled": self._translation_cache_enabled,
+                "custom_binding": self._settings.get_setting("custom_binding", None),
+                "min_text_size": self._settings.get_setting("min_text_size", 0),
                 "incognito": self._incognito,
-                "live_subtitles": self._settings.get_setting("live_subtitles", False),
                 "ntfy_server_url": self._settings.get_setting("ntfy_server_url", ""),
                 "ntfy_topic": self._settings.get_setting("ntfy_topic", ""),
                 "ntfy_token": self._settings.get_setting("ntfy_token", ""),
                 "ntfy_word_link": self._settings.get_setting("ntfy_word_link", DEFAULT_NTFY_WORD_LINK),
                 "dictionary_auto_update_days": self._settings.get_setting("dictionary_auto_update_days", 7),
                 "overlay_controller_navigation": self._settings.get_setting("overlay_controller_navigation", True),
+                "hide_kofi": self._settings.get_setting("hide_kofi", False),
+                "shortcut_uses": self._settings.get_setting("shortcut_uses", 0),
             }
             return settings
         except Exception as e:
@@ -1873,8 +2480,6 @@ class Plugin:
 
     async def get_gemini_models(self):
         try:
-            if not self._gemini_api_key:
-                return []
             gemini = self._provider_manager.get_ocr_provider() if (
                 self._provider_manager and self._ocr_provider == "gemini_vision"
             ) else None
@@ -1882,10 +2487,10 @@ class Plugin:
                 from providers.gemini_vision import GeminiVisionProvider
                 gemini = GeminiVisionProvider(api_key=self._gemini_api_key)
             import asyncio
-            return await asyncio.to_thread(gemini.list_available_models)
+            return {"models": await asyncio.to_thread(gemini.list_available_models), "replaced": GEMINI_REPLACED_MODELS}
         except Exception as e:
             logger.error(f"Error fetching Gemini models: {e}")
-            return []
+            return {"message": str(e)}
 
     async def get_provider_status(self):
         try:
@@ -1905,36 +2510,357 @@ class Plugin:
             logger.error(f"Error checking web reachability: {str(e)}")
             return {"error": str(e)}
 
-    async def take_screenshot(self, app_name: str = ""):
-        logger.debug(f"Taking screenshot for app: {app_name}")
+    # The handlers await in to_thread, so without a lock a suspended stop could stomp a fresh start.
+    def _session_lock(self):
+        if self._live_session_lock is None:
+            self._live_session_lock = asyncio.Lock()
+        return self._live_session_lock
+
+    # Live tolerates the faster light model of Chrome Screen AI, single-shot keeps full quality.
+    async def set_session_light_ocr(self, active: bool):
+        try:
+            if not self._provider_manager:
+                return False
+            # to_thread: waits for a running read, which would stall every backend call.
+            async with self._session_lock():
+                await asyncio.to_thread(self._provider_manager.set_chromescreenai_light_mode, active)
+                return True
+        except Exception as e:
+            logger.error(f"set_session_light_ocr error: {e}")
+            return False
+
+    # Persistent capture worker for the live-mode phase 1 hot path.
+    async def set_session_persistent_capture(self, active: bool, appid: int = 0):
+        try:
+            if not self._provider_manager:
+                return False
+            async with self._session_lock():
+                if active:
+                    self._live_last_activity = time.monotonic()
+                    await asyncio.to_thread(self._provider_manager.set_capture_persistent_mode, True, apply_to_provider=True, appid=appid)
+                    if self._live_watchdog_task is None or self._live_watchdog_task.done():
+                        self._live_watchdog_task = asyncio.create_task(self._live_session_watchdog())
+                else:
+                    task = self._live_watchdog_task
+                    self._live_watchdog_task = None
+                    # The watchdog tears down via this method; cancelling itself would abort mid-teardown.
+                    if task is not None and task is not asyncio.current_task():
+                        task.cancel()
+                    await asyncio.to_thread(self._provider_manager.set_capture_persistent_mode, False, apply_to_provider=True)
+                    await asyncio.to_thread(self._provider_manager.stop_capture_worker)
+                    # A tick cancelled mid-flight can leave the last live frame behind.
+                    for name in ("live_capture.png", "live_capture.jpg", "live_capture.dtraw", "base_plane.png"):
+                        try:
+                            os.remove(f"{self._screenshotPath}/{name}")
+                        except OSError:
+                            pass
+                return True
+        except Exception as e:
+            logger.error(f"set_session_persistent_capture error: {e}")
+            return False
+
+    # The frontend owns live-session lifetime; if its JS context dies mid-session nothing else would stop the workers.
+    async def _live_session_watchdog(self):
+        try:
+            while True:
+                await asyncio.sleep(5)
+                # OCR and translation make no capture calls, so a long phase 2 must not look like a dead frontend.
+                if self._live_inflight == 0 and time.monotonic() - self._live_last_activity > self._LIVE_SESSION_TIMEOUT_S:
+                    logger.warning("Live session watchdog: no ticks, tearing the session down")
+                    await self.set_session_light_ocr(False)
+                    await self.set_session_persistent_capture(False)
+                    return
+        except asyncio.CancelledError:
+            pass
+
+    async def reset_live_motion_state(self) -> bool:
+        self._live_prev_sig = None
+        self._live_anchor_sig = None
+        self._live_warmup = 0
+        self._live_in_motion = False
+        self._live_motion_ticks = 0
+        self._live_stable_count = 0
+        self._live_last_clean_md5 = None
+        self._live_last_frame_stamp = 0
+        self._live_last_capture_seq = -1
+        self._live_sig_at_capture = None
+        return True
+
+    # Called after live labels repaint so the repaint itself doesn't register as motion.
+    async def notify_live_labels_updated(self) -> bool:
+        self._live_in_motion = False
+        self._live_motion_ticks = 0
+        self._live_stable_count = 0
+        # Game-only frames never show our labels, so the gate can compare against the frame OCR read and see what changed since.
+        if (self._provider_manager and self._provider_manager.capture_live_ready()
+                and self._live_sig_at_capture is not None):
+            self._live_anchor_sig = self._live_sig_at_capture
+            self._live_prev_sig = self._live_sig_at_capture
+            self._live_warmup = 0
+        else:
+            self._live_warmup = self._LIVE_WARMUP_TICKS
+        return True
+
+    # labels: [[id, left, top, right, bottom], ...] in frame pixels. Returns {id: percent of the label's strokes still on screen}.
+    async def sync_live_labels(self, labels: list, with_backdrop: bool = False):
+        try:
+            if not self._provider_manager or not self._provider_manager.capture_live_ready():
+                return None
+            self._live_last_activity = time.monotonic()
+            rows = [tuple(int(v) for v in row[:5]) for row in labels if len(row) >= 5]
+            ink = await asyncio.to_thread(self._provider_manager.sync_live_labels, rows)
+            if ink is None:
+                return None
+            return {
+                "ink": ink,
+                "looks": self._provider_manager.live_label_looks(),
+                "backdrop": self._provider_manager.live_backdrop() if with_backdrop else None,
+            }
+        except Exception as e:
+            logger.error(f"sync_live_labels error: {e}")
+            return None
+
+    async def live_label_ink(self):
+        try:
+            if not self._provider_manager or not self._provider_manager.capture_live_ready():
+                return None
+            self._live_last_activity = time.monotonic()
+            res = {"ink": self._provider_manager.live_label_ink()}
+            hint = self._provider_manager.live_new_text_box()
+            if hint:
+                res["new_box"], res["width"], res["height"] = hint
+            return res
+        except Exception as e:
+            logger.error(f"live_label_ink error: {e}")
+            return None
+
+    @staticmethod
+    def _changed_blocks(a: bytes, b: bytes) -> list:
+        return [i for i in range(len(a)) if abs(a[i] - b[i]) >= _BLOCK_DELTA]
+
+    # 'motion' with changed block indices while changing, one 'settled' once calm; anchor compare catches slow drift.
+    def _classify_quick_with_sig(self, cur_sig: bytes) -> dict:
+        if self._live_anchor_sig is None:
+            self._live_anchor_sig = cur_sig
+            self._live_prev_sig = cur_sig
+            self._live_warmup = self._LIVE_WARMUP_TICKS
+            return {"motion": "no_motion"}
+        if self._live_warmup > 0:
+            self._live_warmup -= 1
+            self._live_anchor_sig = cur_sig
+            self._live_prev_sig = cur_sig
+            return {"motion": "no_motion"}
+
+        changed_prev = self._changed_blocks(self._live_prev_sig, cur_sig)
+        changed_anchor = self._changed_blocks(self._live_anchor_sig, cur_sig)
+        self._live_prev_sig = cur_sig
+
+        if len(changed_prev) >= _MIN_CHANGED_BLOCKS or (
+            not self._live_in_motion and len(changed_anchor) >= _MIN_CHANGED_BLOCKS
+        ):
+            if not self._live_in_motion:
+                logger.info(f"[motion] start (prev={len(changed_prev)}, anchor={len(changed_anchor)} blocks)")
+            self._live_in_motion = True
+            self._live_motion_ticks += 1
+            self._live_stable_count = 0
+            return {"motion": "motion", "blocks": changed_anchor or changed_prev}
+
+        if self._live_in_motion:
+            self._live_stable_count += 1
+            # A single-tick change (instant text swap) settles after one stable tick.
+            needed = 1 if self._live_motion_ticks <= 1 else _SETTLE_TICKS
+            if self._live_stable_count >= needed:
+                self._live_in_motion = False
+                self._live_motion_ticks = 0
+                self._live_stable_count = 0
+                self._live_anchor_sig = cur_sig
+                logger.info("[motion] settled")
+                return {"motion": "settled"}
+            return {"motion": "motion", "blocks": changed_anchor}
+
+        return {"motion": "no_motion"}
+
+    # gamescope's ConCommand screenshot path sends no screenshot_taken broadcast, so Steam shows no toast and imports nothing.
+    async def _capture_base_plane(self, env, screenshot_path: str) -> bool:
+        # gamescope's console splits its args on spaces, so capture under a fixed name and rename afterwards.
+        capture_path = os.path.join(os.path.dirname(screenshot_path), "base_plane.png")
+        for stale in (screenshot_path, capture_path):
+            if os.path.exists(stale):
+                try:
+                    os.remove(stale)
+                except OSError as e:
+                    logger.warning(f"Could not remove stale screenshot file: {e}")
+
+        gamescopectl = shutil.which("gamescopectl") or "/usr/bin/gamescopectl"
+        if not os.path.exists(gamescopectl):
+            logger.error("gamescopectl not found - base-plane capture needs Game Mode")
+            return False
+        proc = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                gamescopectl, 'screenshot', capture_path,
+                stdout=asyncio.subprocess.DEVNULL, stderr=PIPE,
+                env=env,
+            )
+            _, err = await asyncio.wait_for(proc.communicate(), timeout=2.0)
+        except Exception as e:
+            logger.error(f"gamescopectl screenshot failed: {e}")
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            return False
+        if proc.returncode != 0:
+            logger.warning(f"gamescopectl screenshot exited with {proc.returncode}: {err.decode(errors='ignore').strip()[-300:]}")
+            return False
+
+        # gamescopectl returns before the PNG lands; the IEND trailer marks a complete file.
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            if _png_complete(capture_path):
+                os.replace(capture_path, screenshot_path)
+                return True
+        logger.warning("base-plane screenshot did not complete within 2s")
+        return False
+
+    # mode: "oneshot" {path,base64} | "quick" live hash check | "clean" live frame | "poll" clean, skippable via signature gate
+    async def take_screenshot(self, app_name: str = "", mode: str = "oneshot"):
+        logger.debug(f"Taking screenshot for app: {app_name} (mode={mode})")
         global _processing_lock
+        if mode != "oneshot":
+            self._live_last_activity = time.monotonic()
 
         if _processing_lock:
             logger.info("Screenshot already in progress, skipping")
             raise RuntimeError("Screenshot already in progress")
 
-        # Real captures run 100KB+, tiny PNGs are videoconvert corruption or missing frames
+        # Only spectacle and portal still use the size floor; pipewire checks PNG completeness instead.
         MIN_VALID_SIZE = 30_000
         MAX_ATTEMPTS = 3
-
         FALLBACK_NUM_BUFFERS = 1
-        FALLBACK_STDDEV_THRESHOLD = 10
 
         try:
             _processing_lock = True
 
-            # The game's name stays out of the file name: a long Japanese title goes
-            # over the 255-byte limit, and quotes confuse gst-launch
-            timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
+            # Phase 1 never touches disk: classify the persistent worker's latest hash.
+            if mode == "quick":
+                if not self._provider_manager:
+                    return {"path": "", "motion": "unavailable"}
+                # On a dead helper this stops it and can wait up to 2.5 s, so keep it off the event loop.
+                frame = await asyncio.to_thread(self._provider_manager.get_capture_hash)
+                if frame is None:
+                    if self._provider_manager.get_capture_status() == "unavailable":
+                        return {"path": "", "motion": "unavailable"}
+                    # Not a single frame yet: the game isn't redrawing, or the stream is locked to the wrong appid.
+                    return {"path": "", "motion": "pending", "no_frames": True}
+                cur_sig, frame_stamp = frame
+                # Same worker frame as the previous tick carries no new information.
+                if frame_stamp == self._live_last_frame_stamp:
+                    res = {"motion": "pending"}
+                else:
+                    self._live_last_frame_stamp = frame_stamp
+                    res = self._classify_quick_with_sig(cur_sig)
+                res["path"] = ""
+                ink = self._provider_manager.live_label_ink()
+                if ink:
+                    res["ink"] = ink
+                if self._provider_manager.live_new_text():
+                    res["new_text"] = True
+                    hint = self._provider_manager.live_new_text_box()
+                    if hint:
+                        res["new_box"], res["width"], res["height"] = hint
+                return res
+
+            # Poll: skip capture+OCR when the game-only signature barely moved since the last capture.
+            if mode == "poll":
+                if (self._provider_manager and self._provider_manager.capture_live_ready()
+                        and self._live_sig_at_capture is not None):
+                    frame = self._provider_manager.get_capture_hash()
+                    if frame is not None:
+                        if len(self._changed_blocks(self._live_sig_at_capture, frame[0])) < _MIN_CHANGED_BLOCKS:
+                            return {"path": "", "unchanged": True}
+                mode = "clean"
+
+            # Build filename
             os.makedirs(self._screenshotPath, exist_ok=True)
-            self._purge_stale_screenshots()
-            screenshot_path = f"{self._screenshotPath}/screenshot_{timestamp}.png"
+            if mode == "clean":
+                # gamescope's console splits paths on spaces, and reuse caps leaked live frames at one file.
+                screenshot_path = f"{self._screenshotPath}/live_capture.png"
+            else:
+                timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
+                self._purge_stale_screenshots()
+                # The game's name stays out of the file name: a long Japanese title goes
+                # over the 255-byte limit, and quotes confuse gst-launch
+                screenshot_path = f"{self._screenshotPath}/screenshot_{timestamp}.png"
             logger.debug(f"Screenshot path: {screenshot_path}")
 
-            uid = os.getuid()
-            xdg_runtime = f"/run/user/{uid}"
+            xdg_runtime = find_runtime_dir()
+
+            if mode == "clean":
+                if self._provider_manager:
+                    # Labels read from a frame the helper did not capture cannot be followed.
+                    await asyncio.to_thread(self._provider_manager.wait_capture_live)
+                # The pipewire helper serves the newest game-only frame straight from memory.
+                if self._provider_manager and self._provider_manager.capture_live_ready():
+                    # Raw RGBA lets the Screen AI worker skip PNG decode; cloud OCR gets a compressed PNG made from it.
+                    capture_path = screenshot_path
+                    compress_for_cloud = self._ocr_provider in ("gemini_vision", "ocrspace")
+                    if self._ocr_provider == "googlecloud":
+                        # Vision reads JPEG as well as PNG, and the upload is about five times smaller.
+                        capture_path = screenshot_path[:-4] + ".jpg"
+                    elif self._ocr_provider == "chromescreenai" or compress_for_cloud:
+                        capture_path = screenshot_path[:-4] + ".dtraw"
+                    res = await asyncio.to_thread(
+                        self._provider_manager.capture_live_frame, capture_path
+                    )
+                    if res:
+                        frame_seq, width, height = res
+                        prev_sig = self._live_sig_at_capture
+                        frame = self._provider_manager.get_capture_hash()
+                        cur_sig = frame[0] if frame else None
+                        self._live_sig_at_capture = cur_sig
+                        result_path = screenshot_path if compress_for_cloud else capture_path
+                        # How much of each label's rect still looks as it did when the label was read.
+                        same = self._provider_manager.live_label_same()
+                        if frame_seq == self._live_last_capture_seq:
+                            # The previous OCR deleted the cloud PNG, and a frontend with dirty labels re-reads this frame.
+                            if compress_for_cloud and not os.path.exists(screenshot_path):
+                                if await asyncio.to_thread(dtraw_to_png, capture_path, screenshot_path, 1) is None:
+                                    return {"path": "", "base64": ""}
+                            return {"path": result_path, "width": width, "height": height, "unchanged": True, "same": same}
+                        encoded = True
+                        if compress_for_cloud:
+                            # The helper's own PNG is uncompressed, about 3 MB at 1280x800, too much to upload every phase 2.
+                            encoded = await asyncio.to_thread(dtraw_to_png, capture_path, screenshot_path, 1) is not None
+                        if encoded:
+                            self._live_last_capture_seq = frame_seq
+                            # Per-block change info lets the frontend ignore OCR noise on pixel-stable areas.
+                            changed = self._changed_blocks(prev_sig, cur_sig) if (prev_sig and cur_sig) else None
+                            return {"path": result_path, "width": width, "height": height, "changed_blocks": changed, "same": same}
+                    logger.warning("pipewire capture failed, falling back to screenshot")
+
+                env = system_binary_env()
+                env.setdefault("XDG_RUNTIME_DIR", xdg_runtime)
+                ok = await self._capture_base_plane(env, screenshot_path)
+                if not ok:
+                    return {"path": "", "base64": ""}
+                # Live labels never render the image, so ship two ints instead of megabytes of base64.
+                width, height = _png_dimensions(screenshot_path)
+                if not width or not height:
+                    return {"path": "", "base64": ""}
+                with open(screenshot_path, "rb") as f:
+                    digest = hashlib.md5(f.read()).hexdigest()
+                if digest == self._live_last_clean_md5:
+                    return {"path": screenshot_path, "width": width, "height": height, "unchanged": True}
+                self._live_last_clean_md5 = digest
+                frame = await asyncio.to_thread(self._provider_manager.get_capture_hash) if self._provider_manager else None
+                self._live_sig_at_capture = frame[0] if frame else None
+                # No changed_blocks: composited signatures see our own labels, so occluded areas always look stable and labels turn immortal.
+                return {"path": screenshot_path, "width": width, "height": height}
 
             result = {"path": "", "base64": ""}
+            tried = set()
             for _ in range(2):
                 if self._capture_backend is None or self._session_env is None:
                     self._session_env = self._load_session_env()
@@ -1943,6 +2869,7 @@ class Plugin:
                 env = os.environ.copy()
                 for k, v in self._session_env.items():
                     env.setdefault(k, v)
+                env = system_binary_env(env)
                 env.setdefault("XDG_RUNTIME_DIR", xdg_runtime)
                 env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={xdg_runtime}/bus")
                 env.setdefault("WAYLAND_DISPLAY", "wayland-0")
@@ -1950,11 +2877,14 @@ class Plugin:
 
                 if self._capture_backend is None:
                     self._capture_backend = await self._select_capture_backend(env)
+                # A backend that just failed gets re-probed on the next press, not re-run in the same one.
+                if self._capture_backend in tried:
+                    break
+                tried.add(self._capture_backend)
 
                 if self._capture_backend == "pipewire":
                     result = await self._take_screenshot_pipewire(
-                        env, screenshot_path,
-                        MIN_VALID_SIZE, MAX_ATTEMPTS, FALLBACK_NUM_BUFFERS, FALLBACK_STDDEV_THRESHOLD,
+                        env, screenshot_path, MAX_ATTEMPTS, FALLBACK_NUM_BUFFERS,
                     )
                 elif self._capture_backend == "spectacle":
                     result = await self._take_screenshot_spectacle(env, screenshot_path, MIN_VALID_SIZE)
@@ -1964,6 +2894,10 @@ class Plugin:
                     logger.error("No capture backend available for this session")
                     return result
 
+                if result["path"] and result["base64"]:
+                    # Reading starts here, because the picture takes a while to get to the page.
+                    self._early_read = (result["path"], asyncio.create_task(Plugin._read_screenshot(self, result["path"])))
+                    await asyncio.sleep(0)
                 if result["path"] or self._capture_backend is not None:
                     return result
 
@@ -1972,12 +2906,14 @@ class Plugin:
         except Exception as e:
             logger.error(f"Screenshot error: {e}")
             logger.error(traceback.format_exc())
+            if mode == "quick":
+                return {"path": "", "motion": "unavailable"}
             return {"path": "", "base64": ""}
 
         finally:
             _processing_lock = False
 
-    async def _take_screenshot_pipewire(self, env, screenshot_path, MIN_VALID_SIZE, MAX_ATTEMPTS, FALLBACK_NUM_BUFFERS, FALLBACK_STDDEV_THRESHOLD):
+    async def _take_screenshot_pipewire(self, env, screenshot_path, MAX_ATTEMPTS, FALLBACK_NUM_BUFFERS):
         env = dict(env)
         env.update({
             "XDG_SESSION_TYPE": "wayland",
@@ -1990,12 +2926,12 @@ class Plugin:
             try:
                 probe = await asyncio.create_subprocess_exec(
                     '/usr/bin/gst-inspect-1.0', '--exists', 'pngenc',
-                    stdout=PIPE, stderr=PIPE
+                    stdout=PIPE, stderr=PIPE, env=env
                 )
                 await asyncio.wait_for(probe.communicate(), timeout=2.0)
                 self._has_pngenc = (probe.returncode == 0)
             except Exception as e:
-                logger.warning(f"pngenc probe failed ({e}); using the raw frame fallback")
+                logger.warning(f"pngenc probe failed ({e}); using Pillow fallback")
                 self._has_pngenc = False
             logger.info(f"GStreamer pngenc available: {self._has_pngenc}")
 
@@ -2004,41 +2940,25 @@ class Plugin:
                 self._fallback_dims = await self._probe_fallback_dims(env)
                 logger.info(f"Fallback capture dims: {self._fallback_dims}")
             if self._fallback_dims is None:
-                logger.error("Cannot capture without pngenc: pw-dump did not return a Video/Source resolution")
+                logger.error("Cannot run Pillow fallback: pw-dump did not return gamescope's resolution")
                 return {"path": "", "base64": ""}
 
         if self._has_pngenc:
-            cmd = (
-                f"GST_PLUGIN_PATH={GSTPLUGINSPATH} "
-                f"LD_LIBRARY_PATH={DEPSPATH} "
-                f"gst-launch-1.0 -e "
-                f"pipewiresrc do-timestamp=true num-buffers=5 ! "
-                f"videoconvert ! "
-                f"pngenc snapshot=true ! "
-                f"filesink location=\"{screenshot_path}\""
-            )
+            cmd = ['gst-launch-1.0', '-e', *GAMESCOPE_SOURCE, 'do-timestamp=true', 'num-buffers=5', '!',
+                   'videoconvert', '!', 'pngenc', 'snapshot=true', '!', 'filesink', f'location={screenshot_path}']
         else:
-            cmd = (
-                f"GST_PLUGIN_PATH={GSTPLUGINSPATH} "
-                f"LD_LIBRARY_PATH={DEPSPATH} "
-                f"gst-launch-1.0 -q -e "
-                f"pipewiresrc do-timestamp=true num-buffers={FALLBACK_NUM_BUFFERS} ! "
-                f"videoconvert ! video/x-raw,format=RGB ! "
-                f"fdsink fd=1"
-            )
-        logger.debug(f"GStreamer command: {cmd}")
+            cmd = ['gst-launch-1.0', '-q', '-e', *GAMESCOPE_SOURCE, 'do-timestamp=true', f'num-buffers={FALLBACK_NUM_BUFFERS}', '!',
+                   'videoconvert', '!', 'video/x-raw,format=RGB', '!', 'fdsink', 'fd=1']
+        logger.debug(f"GStreamer command: {' '.join(cmd)}")
 
-        small_frames = 0
+        # Set when pipewire delivered nothing or only a flat frame; gamescopectl then takes the shot instead.
+        no_frames = False
+        flat_frame = None
+
         for attempt in range(1, MAX_ATTEMPTS + 1):
             if attempt > 1:
                 await asyncio.sleep(0.3)
                 logger.info(f"Retrying screenshot capture (attempt {attempt}/{MAX_ATTEMPTS})")
-
-            if not self._has_pngenc and self._fallback_dims is None:
-                self._fallback_dims = await self._probe_fallback_dims(env)
-                if self._fallback_dims is None:
-                    logger.warning(f"Attempt {attempt}: no capture resolution available")
-                    continue
 
             if self._has_pngenc and os.path.exists(screenshot_path):
                 try:
@@ -2046,51 +2966,14 @@ class Plugin:
                 except OSError as e:
                     logger.warning(f"Could not remove stale screenshot file: {e}")
 
-            if self._has_pngenc:
-                proc = await asyncio.create_subprocess_exec(
-                    'gst-launch-1.0',
-                    '-e',
-                    'pipewiresrc',
-                    'do-timestamp=true',
-                    'num-buffers=5',
-                    '!',
-                    'videoconvert',
-                    '!',
-                    'pngenc',
-                    'snapshot=true',
-                    '!',
-                    'filesink',
-                    f'location={screenshot_path}',
-                    stdout=PIPE,
-                    stderr=PIPE,
-                    env=env
-                )
-            else:
-                proc = await asyncio.create_subprocess_exec(
-                    'gst-launch-1.0',
-                    '-q',
-                    '-e',
-                    'pipewiresrc',
-                    'do-timestamp=true',
-                    f'num-buffers={FALLBACK_NUM_BUFFERS}',
-                    '!',
-                    'videoconvert',
-                    '!',
-                    'video/x-raw,format=RGB',
-                    '!',
-                    'fdsink',
-                    'fd=1',
-                    stdout=PIPE,
-                    stderr=PIPE,
-                    env=env
-                )
+            proc = await asyncio.create_subprocess_exec(*cmd, stdout=PIPE, stderr=PIPE, env=env)
 
             timed_out = False
             try:
-                out, err = await asyncio.wait_for(proc.communicate(), timeout=2.5)
+                out, err = await asyncio.wait_for(proc.communicate(), timeout=1.5)
             except asyncio.TimeoutError:
                 timed_out = True
-                logger.warning(f"Attempt {attempt}: GStreamer timed out after 2.5s, sending SIGINT")
+                logger.info(f"Attempt {attempt}: GStreamer timed out after 1.5s, sending SIGINT")
                 proc.send_signal(signal.SIGINT)
                 try:
                     out, err = await asyncio.wait_for(proc.communicate(), timeout=1)
@@ -2107,68 +2990,100 @@ class Plugin:
             if "target not found" in stderr_output:
                 # source node is gone (likely a mode switch), retries won't bring it back
                 logger.warning("Pipewire source not found, skipping retries")
+                self._capture_backend = None
                 break
 
             if self._has_pngenc:
-                if not os.path.exists(screenshot_path):
+                size = os.path.getsize(screenshot_path) if os.path.exists(screenshot_path) else 0
+                if timed_out and size == 0:
+                    # gamescope only pushes frames while the game redraws, so a static screen gives none at all.
+                    no_frames = True
+                    break
+                if size == 0:
                     logger.warning(f"Attempt {attempt}: screenshot file not created")
                     continue
-
-                size = os.path.getsize(screenshot_path)
-                if size < MIN_VALID_SIZE:
-                    # A few lines of text on a black screen are this small too. A bad
-                    # frame is a one-off, so take it when the next one agrees
-                    if self._png_has_content(screenshot_path):
-                        small_frames += 1
-                    if small_frames < 2:
-                        logger.warning(f"Attempt {attempt}: screenshot too small ({size} bytes, min {MIN_VALID_SIZE}) - likely corrupted frame")
-                        continue
-                    logger.info(f"Attempt {attempt}: small again ({size} bytes), using it: the screen is mostly empty")
+                if not _png_complete(screenshot_path):
+                    logger.warning(f"Attempt {attempt}: screenshot truncated ({size} bytes) - retrying")
+                    continue
 
                 base64_data = get_base64_image(screenshot_path)
                 if not base64_data:
                     logger.warning(f"Attempt {attempt}: base64 encoding failed for {screenshot_path}")
                     continue
 
-                logger.debug(f"Screenshot saved ({size} bytes) on attempt {attempt}")
+                logger.info(f"Screenshot via pipewire ({size} bytes) on attempt {attempt}")
                 return {"path": screenshot_path, "base64": base64_data}
             else:
+                if timed_out and len(out) == 0:
+                    no_frames = True
+                    break
+
+                if self._fallback_dims is None:
+                    logger.warning(f"Attempt {attempt}: fallback dims unavailable, re-probe needed next call")
+                    break
+
                 fw, fh = self._fallback_dims
                 # GStreamer pads each RGB row to 4 bytes
                 stride = (fw * 3 + 3) // 4 * 4
                 expected_bytes = stride * fh
                 if len(out) != expected_bytes:
-                    # Source resolution changed (may be dock/undock) - invalidate cache
+                    if timed_out:
+                        # SIGINT cut the frame short, so nothing usable came through.
+                        no_frames = True
+                        break
+                    # Source resolution changed (may be dock/undock) - re-probe and retry
                     logger.warning(f"Attempt {attempt}: raw size {len(out)} != expected {expected_bytes} for {fw}x{fh}; re-probing dims")
-                    self._fallback_dims = None
+                    self._fallback_dims = await self._probe_fallback_dims(env)
                     continue
-                if stride != fw * 3:
-                    out = b"".join(out[y * stride:y * stride + fw * 3] for y in range(fh))
 
-                if self._rgb_stddev(out) < FALLBACK_STDDEV_THRESHOLD:
-                    # As above: a dark screen with little text is this even too
-                    if out[:fw * 3] * fh != out:
-                        small_frames += 1
-                    if small_frames < 2:
-                        logger.warning(f"Attempt {attempt}: frame too uniform (stddev < {FALLBACK_STDDEV_THRESHOLD}) - likely warmup garbage")
-                        continue
+                frame = out if stride == fw * 3 else b"".join(out[y * stride:y * stride + fw * 3] for y in range(fh))
 
-                png_bytes = await asyncio.to_thread(self._rgb_to_png, out, fw, fh)
+                if max_channel_stddev(frame, fw, fh) == 0:
+                    # A flat frame is either a black screen or a broken stream; gamescopectl below tells which.
+                    flat_frame = (frame, fw, fh)
+                    break
+
+                try:
+                    png_bytes = await asyncio.to_thread(encode_png_rgb, frame, fw, fh, 1)
+                except Exception as e:
+                    logger.warning(f"Attempt {attempt}: PNG encode failed: {e}")
+                    continue
 
                 with open(screenshot_path, "wb") as f:
                     f.write(png_bytes)
                 base64_data = base64.b64encode(png_bytes).decode("utf-8")
 
-                logger.debug(f"Screenshot saved without pngenc ({len(png_bytes)} bytes) on attempt {attempt}")
+                logger.info(f"Screenshot via pipewire ({len(png_bytes)} bytes) on attempt {attempt}")
                 return {"path": screenshot_path, "base64": base64_data}
+
+        if no_frames or flat_frame is not None:
+            why = "no frames from pipewire" if no_frames else "flat frame from pipewire"
+            logger.info(f"{why}, taking a base-plane screenshot instead")
+            # Same plain env the live path hands gamescopectl, without the gst library overrides.
+            base_env = system_binary_env()
+            base_env["XDG_RUNTIME_DIR"] = env.get("XDG_RUNTIME_DIR") or find_runtime_dir()
+            if await self._capture_base_plane(base_env, screenshot_path):
+                base64_data = get_base64_image(screenshot_path)
+                if base64_data:
+                    logger.info(f"Screenshot via base-plane ({os.path.getsize(screenshot_path)} bytes)")
+                    return {"path": screenshot_path, "base64": base64_data}
+
+        if flat_frame is not None:
+            try:
+                frame, fw, fh = flat_frame
+                png_bytes = await asyncio.to_thread(encode_png_rgb, frame, fw, fh, 1)
+                with open(screenshot_path, "wb") as f:
+                    f.write(png_bytes)
+                logger.info(f"Accepting flat frame ({len(png_bytes)} bytes) as a black screen")
+                return {"path": screenshot_path, "base64": base64.b64encode(png_bytes).decode("utf-8")}
+            except Exception as e:
+                logger.warning(f"PNG encode of flat frame failed: {e}")
 
         logger.error(f"Screenshot capture failed after {attempt} attempt(s)")
         self._capture_backend = None
         return {"path": "", "base64": ""}
 
     async def _take_screenshot_spectacle(self, env, screenshot_path, MIN_VALID_SIZE):
-        # PyInstaller injects LD_LIBRARY_PATH=/tmp/_MEIxxx/ which has older libs that break Qt-linked binaries.
-        env = self._clean_system_binary_env(env)
         proc = await asyncio.create_subprocess_exec(
             '/usr/bin/spectacle', '-b', '-n', '-f', '-o', screenshot_path,
             stdout=PIPE, stderr=PIPE, env=env
@@ -2188,8 +3103,9 @@ class Plugin:
             return {"path": "", "base64": ""}
 
         size = os.path.getsize(screenshot_path)
-        if size < MIN_VALID_SIZE and not self._png_has_content(screenshot_path):
-            logger.warning(f"spectacle screenshot too small ({size} bytes, min {MIN_VALID_SIZE})")
+        # Small alone can be a dark scene; only a small AND incomplete PNG means the capture broke.
+        if size < MIN_VALID_SIZE and not _png_complete(screenshot_path):
+            logger.warning(f"spectacle screenshot too small and incomplete ({size} bytes)")
             self._capture_backend = None
             return {"path": "", "base64": ""}
 
@@ -2203,7 +3119,6 @@ class Plugin:
 
     async def _take_screenshot_portal(self, env, screenshot_path, MIN_VALID_SIZE):
         # Result arrives as a Request.Response signal; start gdbus monitor before issuing the call to avoid a race.
-        env = self._clean_system_binary_env(env)
         handle_token = f"deckytr_{int(time.time() * 1000)}"
 
         # stdbuf -oL: gdbus block-buffers when stdout is a pipe, so the Response signal stays unread until exit.
@@ -2263,8 +3178,8 @@ class Plugin:
                 pass
 
             size = os.path.getsize(screenshot_path)
-            if size < MIN_VALID_SIZE and not self._png_has_content(screenshot_path):
-                logger.warning(f"portal screenshot too small ({size} bytes, min {MIN_VALID_SIZE})")
+            if size < MIN_VALID_SIZE and not _png_complete(screenshot_path):
+                logger.warning(f"portal screenshot too small and incomplete ({size} bytes)")
                 self._capture_backend = None
                 return {"path": "", "base64": ""}
 
@@ -2318,104 +3233,41 @@ class Plugin:
             logger.error(traceback.format_exc())
             return False
 
-    # Set while a game is stopped. The interface knows it too, but forgets it when
-    # Steam's interface restarts, and is gone when the plugin is unloaded.
-    _paused_pid = None
-
-    async def resume_left_paused(self) -> bool:
-        pid = self._paused_pid
+    async def pause_game(self, appid: int) -> bool:
+        pid = await self.pid_from_appid(appid)
         if not pid:
+            logger.warning(f"No process to pause for AppId={appid}")
             return False
-        logger.info(f"Resuming process {pid}, which was left paused")
-        return await self.resume(pid)
-
-    async def pause(self, pid: int) -> bool:
-        logger.debug(f"Pausing process {pid}")
-        if not pid:
+        children = get_all_children(pid)
+        if not children:
+            logger.warning(f"Nothing runs under pid {pid}, the game of AppId={appid} was not found")
             return False
-        self._paused_pid = pid
+        pids = [pid, *(int(p) for p in children)]
+        self._stopped_pids = self._stopped_pids + pids
+        stopped = signal_pids(pids, signal.SIGSTOP)
+        logger.info(f"Paused AppId={appid}: {stopped} of {len(pids)} processes")
+        return stopped > 0
 
-        pids = get_all_children(pid)
-        if pids:
-            pids.insert(0, str(pid))
-            command = ["kill", "-SIGSTOP"]
-            command.extend(pids)
-            try:
-                result = subprocess.run(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-                return result.returncode == 0
-            except Exception as e:
-                logger.error(f"Error pausing process {pid}: {e}")
-                return False
-        else:
-            try:
-                command = ["kill", "-SIGSTOP", str(pid)]
-                result = subprocess.run(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-                return result.returncode == 0
-            except Exception as e:
-                logger.error(f"Error pausing process {pid}: {e}")
-                return False
-
-    async def resume(self, pid: int) -> bool:
-        logger.debug(f"Resuming process {pid}")
-        if not pid:
+    # Looking the game up again could miss it: by now another app may be in front, or the parent process may be gone.
+    async def resume_game(self) -> bool:
+        pids, self._stopped_pids = self._stopped_pids, []
+        if not pids:
             return False
-        self._paused_pid = None
-
-        pids = get_all_children(pid)
-        if pids:
-            pids.insert(0, str(pid))
-            command = ["kill", "-SIGCONT"]
-            command.extend(pids)
-            try:
-                result = subprocess.run(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-                return result.returncode == 0
-            except Exception as e:
-                logger.error(f"Error resuming process {pid}: {e}")
-                return False
-        else:
-            try:
-                command = ["kill", "-SIGCONT", str(pid)]
-                result = subprocess.run(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-                return result.returncode == 0
-            except Exception as e:
-                logger.error(f"Error resuming process {pid}: {e}")
-                return False
-
-    async def terminate(self, pid: int) -> bool:
-        pids = get_all_children(pid)
-        if pids:
-            command = ["kill", "-SIGTERM"]
-            command.extend(pids)
-            try:
-                return subprocess.run(command, stderr=sys.stderr, stdout=sys.stdout).returncode == 0
-            except:
-                return False
-        else:
-            return False
-
-    async def kill(self, pid: int) -> bool:
-        pids = get_all_children(pid)
-        if pids:
-            command = ["kill", "-SIGKILL"]
-            command.extend(pids)
-            try:
-                return subprocess.run(command, stderr=sys.stderr, stdout=sys.stdout).returncode == 0
-            except:
-                return False
-        else:
-            return False
+        resumed = signal_pids(pids, signal.SIGCONT)
+        logger.info(f"Resumed the paused game: {resumed} of {len(pids)} processes")
+        return resumed > 0
 
     async def pid_from_appid(self, appid: int) -> int:
         pid = ""
         try:
-            cmd = ["pgrep", "--full", "--oldest", f"/reaper\\s.*\\bAppId={appid}\\b"]
+            # Steam starts games through helpers that carry this whole command in their own arguments, so only the program name counts.
+            cmd = ["pgrep", "--full", "--oldest", f"^[^ ]*/reaper\\s.*\\bAppId={appid}\\b"]
             with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
                 stdout, stderr = p.communicate()
                 pid = stdout.strip()
 
             if not pid:
-                # --oldest: the game's own processes match too, and only one pid is wanted
-                cmd = ["pgrep", "--oldest", "--full", f"GameId={appid}\\b"]
+                cmd = ["pgrep", "--full", "--oldest", f"GameId={appid}\\b"]
                 with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
                     stdout, stderr = p.communicate()
                     pid = stdout.strip()
@@ -2507,16 +3359,15 @@ class Plugin:
             logger.debug(f"Background color sampling failed (non-fatal): {e}")
 
     async def recognize_text(self, image_data: str):
+        if not image_data:
+            logger.error("Empty image data for text recognition")
+            return []
+        if image_data.startswith('data:image'):
+            image_data = image_data.split(',', 1)[1]
+        return await Plugin._recognize_bytes(self, base64.b64decode(image_data))
+
+    async def _recognize_bytes(self, image_bytes: bytes, source_path: str = None):
         try:
-            if not image_data:
-                logger.error("Empty image data for text recognition")
-                return []
-
-            if image_data.startswith('data:image'):
-                image_data = image_data.split(',', 1)[1]
-
-            image_bytes = base64.b64decode(image_data)
-
             if not self._provider_manager:
                 logger.error("Provider manager not initialized")
                 return []
@@ -2535,7 +3386,8 @@ class Plugin:
             start_time = time.time()
             text_regions = await self._provider_manager.recognize_text(
                 image_bytes,
-                language=self._input_language
+                language=self._input_language,
+                source_path=source_path,
             )
             logger.info(f"OCR completed in {time.time() - start_time:.2f}s, found {len(text_regions)} regions")
 
@@ -2554,28 +3406,44 @@ class Plugin:
         except RateLimitError as e:
             logger.error(f"Rate limit during OCR: {e}")
             return {"error": "rate_limit_error", "message": str(e)}
+        except ModelGoneError as e:
+            model = gemini_model_after(str(e))
+            logger.warning(f"{e} was shut down, going on with {model}")
+            await Plugin.set_setting(self, "gemini_model", model)
+            return {"error": "model_not_available", "message": f"{e} was shut down.\nNow using {model}, translate once more"}
+        except EngineHungError as e:
+            logger.error(f"OCR gave no answer: {e}")
+            return {"error": "model_not_available", "message": f"{e}.\nTry again"}
         except Exception as e:
             logger.error(f"Text recognition error: {e}")
             logger.error(traceback.format_exc())
             return []
 
     async def recognize_text_file(self, image_path: str):
+        path, reading = self._early_read
+        if path == image_path:
+            self._early_read = (None, None)
+            return await reading
+        return await Plugin._read_screenshot(self, image_path)
+
+    async def _read_screenshot(self, image_path: str):
+        self._live_inflight += 1
         try:
             if not os.path.exists(image_path):
                 logger.error(f"Image file does not exist: {image_path}")
                 return []
 
-            base64_data = get_base64_image(image_path)
-            if not base64_data:
-                logger.error("Failed to encode image for OCR")
-                return []
+            with open(image_path, 'rb') as f:
+                image_bytes = f.read()
 
-            return await Plugin.recognize_text(self, base64_data)
+            return await Plugin._recognize_bytes(self, image_bytes, source_path=image_path)
         except Exception as e:
             logger.error(f"recognize_text_file error: {e}")
             logger.error(traceback.format_exc())
             return []
         finally:
+            self._live_inflight -= 1
+            self._live_last_activity = time.monotonic()
             if image_path and os.path.exists(image_path):
                 try:
                     os.remove(image_path)
@@ -2619,144 +3487,126 @@ class Plugin:
                 found.update(self._session_cache.get_many(missing, source_lang, target_lang, min_tier))
         return found
 
-    async def _cache_put(self, pairs, source_lang, target_lang, provider):
+    async def _cache_put(self, pairs, source_lang, target_lang, provider, replace=False):
         tier = PROVIDER_TIERS.get(provider, 0)
         if self._incognito:
             if self._session_cache is not None:
-                self._session_cache.put_many(pairs, source_lang, target_lang, tier)
+                self._session_cache.put_many(pairs, source_lang, target_lang, tier, replace)
             return
         await asyncio.to_thread(
-            self._translation_cache.put_many, pairs, source_lang, target_lang, tier, provider,
+            self._translation_cache.put_many, pairs, source_lang, target_lang, tier, provider, replace=replace,
         )
 
-    # Live subtitles
+    async def _versions_get(self, texts, source_lang, target_lang):
+        """Shorter and marked translations, the session's own ones as well in incognito."""
+        found = await asyncio.to_thread(self._translation_cache.get_versions, texts, source_lang, target_lang)
+        if self._incognito and self._session_cache is not None:
+            found = {**found, **self._session_cache.get_versions(texts, source_lang, target_lang)}
+        return found
 
-    @staticmethod
-    def _png_size(path):
-        """Width and height from a PNG header (Pillow is not importable here)."""
-        with open(path, "rb") as f:
-            head = f.read(24)
-        if head[:8] != b"\x89PNG\r\n\x1a\n":
-            return 0, 0
-        return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+    async def _versions_put(self, versions_by_text, source_lang, target_lang):
+        if self._incognito:
+            if self._session_cache is not None:
+                self._session_cache.put_versions(versions_by_text, source_lang, target_lang)
+            return
+        await asyncio.to_thread(self._translation_cache.put_versions, versions_by_text, source_lang, target_lang)
 
-    @staticmethod
-    def _rgb_stddev(frame):
-        """Largest spread of the three colour channels, from every 31st pixel."""
-        worst = 0.0
-        for channel in range(3):
-            values = frame[channel::93]
-            mean = sum(values) / len(values)
-            worst = max(worst, (sum(v * v for v in values) / len(values) - mean * mean) ** 0.5)
-        return worst
+    # Sugoi shares the ct2 provider id but caches separately; both cache users need the same resolution.
+    def _cache_provider_tier(self):
+        cache_provider = (
+            "ct2_sugoi"
+            if self._translation_provider == "ct2" and self._ct2_model == "sugoi"
+            else self._translation_provider
+        )
+        return cache_provider, PROVIDER_TIERS.get(cache_provider, 0)
 
-    @staticmethod
-    def _rgb_to_png(frame, width, height):
-        """PNG from raw RGB rows. Pillow is built for the plugin's own Python 3.13
-        and does not load in Decky's."""
-        def chunk(kind, data):
-            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-        stride = width * 3
-        rows = b"".join(b"\0" + frame[y * stride:(y + 1) * stride] for y in range(height))
-        return (b"\x89PNG\r\n\x1a\n"
-                + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-                + chunk(b"IDAT", zlib.compress(rows, 1))
-                + chunk(b"IEND", b""))
-
-    @staticmethod
-    def _png_has_content(path):
-        """False for a cut-off file or an even, one-colour frame. Those compress about
-        1000 to 1, and any text on the screen takes more."""
+    async def _with_ink_words(self, regions, input_lang, target_lang, ask=True, fresh=False):
+        """The regions, each with where its words in a colour of their own went in the translation. Never fails: such a word only loses its colour."""
+        texts = [marked_text(r) for r in regions]
+        marked = list(dict.fromkeys(filter(None, texts)))
+        if not marked:
+            return regions
+        known = {}
         try:
-            with open(path, "rb") as f:
-                data = f.read()
-        except OSError:
-            return False
-        if data[:8] != b"\x89PNG\r\n\x1a\n" or b"IEND" not in data[-12:]:
-            return False
-        width, height = struct.unpack(">II", data[16:24])
-        channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(data[25], 3)
-        raw_size = width * height * channels * data[24] // 8
-        return len(data) > raw_size // 700
+            cache = self._translation_cache if (self._translation_cache_enabled or self._translation_mode == "live") else None
+            if cache and not fresh:
+                known = await self._versions_get(marked, input_lang, target_lang)
+            if ask and any(t not in known for t in marked):
+                # A label that asks again while its first question is still out waits for that answer.
+                async with self._ink_words_lock:
+                    if cache and not fresh:
+                        known = await self._versions_get(marked, input_lang, target_lang)
+                    missing = [t for t in marked if t not in known]
+                    answers = await self._provider_manager.translate_marked(missing, input_lang, target_lang) if missing else []
+                    found = {t: marked_words(a) for t, a in zip(missing, answers) if a}
+                    if cache and found:
+                        await self._versions_put(found, input_lang, target_lang)
+                    known.update(found)
+        except Exception as e:
+            logger.warning(f"Coloured words could not be found in the translation: {e}")
+        out = []
+        for region, text in zip(regions, texts):
+            if text in known:
+                words = {}
+                for mark, word in zip(region["marks"], known[text]):
+                    words.setdefault(mark, []).append(word)
+                region = {**region, "inkWords": words}
+            out.append(region)
+        return out
 
-    @staticmethod
-    def _png_complete(path):
-        """gamescope writes the file bit by bit; the last chunk is IEND."""
+    async def find_ink_words(self, text_regions, target_language=None, input_language=None):
+        """For each region where its coloured words went in the translation, None where no answer came."""
+        found = await self._with_ink_words(text_regions, input_language or self._input_language, target_language or self._target_language)
+        return [r.get("inkWords") for r in found]
+
+    # Cache-only lookup so live mode can paint cached labels instantly; misses come back with translatedText=None.
+    async def translate_cached_only(self, text_regions, target_language=None, input_language=None):
+        self._live_inflight += 1
         try:
-            with open(path, "rb") as f:
-                f.seek(-12, os.SEEK_END)
-                return b"IEND" in f.read()
-        except OSError:
-            return False
+            if not text_regions:
+                return []
+            if not (self._translation_cache_enabled or self._translation_mode == "live") or not self._translation_cache:
+                return None
+            target_lang = target_language or self._target_language
+            input_lang = input_language or self._input_language
+            cache_provider, provider_tier = self._cache_provider_tier()
 
-    _gamescope_capture_ok: bool = None  # None until tried
-    _gamescope_failures: int = 0
+            texts = [asked_text(r) for r in text_regions if r.get("translatedText") is None]
+            units_by_text = {t: split_units(t, input_lang) for t in texts}
+            all_units = list(dict.fromkeys(u for _, units in units_by_text.values() for u in units if u.strip()))
+            cached = {}
+            if all_units:
+                cached = await self._cache_get(all_units, input_lang, target_lang, provider_tier)
+            # Answered here, or the label would shimmer while a request brings the same text back.
+            cached.update({u: u for u in all_units if not worth_translating(u, input_lang, target_lang)})
+            cached = {u: (u if off_script(t, input_lang, target_lang) else t) for u, t in cached.items()}
+            out = []
+            for r in text_regions:
+                c = dict(r)
+                if c.get("translatedText") is None:
+                    glyph, units = units_by_text[asked_text(c)]
+                    # A list is only a hit when every line is, a half-painted label would fill in later
+                    if all(u in cached for u in units):
+                        c = settle(c, assemble(glyph, units, [cached[u] for u in units]))
+                    else:
+                        c["translatedText"] = None
+                out.append(c)
+            return await self._with_ink_words(out, input_lang, target_lang, ask=False)
+        except Exception as e:
+            logger.error(f"translate_cached_only error: {e}")
+            return None
+        finally:
+            self._live_inflight -= 1
+            self._live_last_activity = time.monotonic()
 
-    async def _gamescope_screenshot(self, path):
-        """Game-only screenshot through gamescope. The PipeWire capture includes
-        Steam's layer once live labels are shown (Notification composition), so
-        OCR would read the labels and miss the text under them; gamescope's own
-        screenshot leaves that layer out. Returns True when the file is ready."""
-        if self._session_env is None:
-            self._session_env = self._load_session_env()
-        env = os.environ.copy()
-        for k, v in self._session_env.items():
-            env.setdefault(k, v)
-        env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                "gamescopectl", "screenshot", path,
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, env=env,
-            )
-            await asyncio.wait_for(proc.wait(), timeout=5)
-        except (OSError, asyncio.TimeoutError) as e:
-            logger.info(f"gamescope screenshot unavailable: {e}")
-            return False
-        # gamescope writes the file after the command returns; wait until it is
-        # whole. Its size says nothing: a dark or loading screen is a small file
-        for _ in range(40):
-            await asyncio.sleep(0.05)
-            if self._png_complete(path):
-                return True
-        return False
+    async def translated_so_far(self, since: int):
+        return self._labels_ready[since:]
 
-    async def live_capture(self, app_name: str = ""):
-        """Screenshot for live subtitles: {path, width, height}, no base64 (the
-        frontend only needs the file for OCR, which deletes it)."""
-        path = ""
-        if self._gamescope_capture_ok is not False:
-            os.makedirs(self._screenshotPath, exist_ok=True)
-            self._purge_stale_screenshots()
-            candidate = f"{self._screenshotPath}/live_{datetime.now().strftime('%H-%M-%S_%f')}.png"
-            ok = await self._gamescope_screenshot(candidate)
-            if ok:
-                if self._gamescope_capture_ok is None:
-                    logger.info("Live capture via gamescope: yes")
-                self._gamescope_capture_ok = True
-            elif self._gamescope_capture_ok is None:
-                # One miss (a busy moment, a game starting) must not settle it: the
-                # PipeWire capture has the live labels in it
-                self._gamescope_failures += 1
-                if self._gamescope_failures >= 3:
-                    logger.info("Live capture via gamescope: no, using PipeWire")
-                    self._gamescope_capture_ok = False
-            if ok:
-                path = candidate
-            elif os.path.exists(candidate):
-                os.remove(candidate)
-        if not path:
-            shot = await self.take_screenshot(app_name)
-            path = shot.get("path") if isinstance(shot, dict) else ""
-        if not path:
-            return {"path": "", "error": "capture_failed"}
-        try:
-            width, height = self._png_size(path)
-        except OSError:
-            width, height = 0, 0
-        return {"path": path, "width": width, "height": height}
-
-    async def translate_text(self, text_regions, target_language=None, input_language=None):
+    # fresh: a user retry, which skips cached answers and replaces them with the new result
+    async def translate_text(self, text_regions, target_language=None, input_language=None, fresh=False):
+        self._live_inflight += 1
+        # Its own list, so an older translation that still runs cannot write into this one.
+        ready = self._labels_ready = []
         try:
             if not text_regions:
                 return []
@@ -2777,18 +3627,18 @@ class Plugin:
                     pairs = [(r["text"], r["translatedText"]) for r in text_regions]
                     if any(normalize(s) != normalize(t) for s, t in pairs):
                         try:
-                            await self._cache_put(pairs, input_lang, target_lang, "gemini_vision")
+                            await self._cache_put(pairs, input_lang, target_lang, "gemini_vision", replace=fresh)
                         except Exception as e:
                             logger.warning(f"Could not save translations to the cache: {e}")
-                return text_regions
+                return [{**r, "translatedText": finalize(r["text"], r["translatedText"])} for r in text_regions]
 
             # quickmt only does Japanese -> English
             if self._translation_provider == "quickmt":
                 provider = self._provider_manager.get_translation_provider()
                 if provider and not provider.supports(input_lang, target_lang):
-                    return {"error": "model_not_available", "message": "The quickmt model only translates Japanese to English. Set Input Language to Japanese and Output Language to English, or pick another translator"}
+                    return {"error": "model_not_available", "message": "quickmt only translates Japanese to English. Check languages in plugin settings"}
                 if provider and not provider.is_available(input_lang, target_lang):
-                    return {"error": "model_not_available", "message": "quickmt model not found. Download it in the Translation tab"}
+                    return {"error": "model_not_available", "message": "quickmt model not found. Download it in plugin settings"}
 
             # Check if CT2 provider has the needed models
             if self._translation_provider == "ct2":
@@ -2796,37 +3646,66 @@ class Plugin:
                 if provider and not provider.is_available(input_lang, target_lang):
                     if input_lang == "auto":
                         return {"error": "model_not_available", "message": "Offline translation requires a specific source language. Select one in plugin settings"}
+                    if self._ct2_model == "sugoi" and (input_lang != "ja" or target_lang != "en"):
+                        return {"error": "model_not_available", "message": "Sugoi model only translates Japanese to English. Check languages in plugin settings"}
                     return {"error": "model_not_available", "message": "Offline model not found. Download it in plugin settings"}
 
             # Only translate regions that don't already have translatedText
-            texts_to_translate = [
-                region["text"] for region in text_regions
+            pending_texts = [
+                asked_text(region) for region in text_regions
                 if region.get("translatedText") is None
             ]
+            # A glyph prefix is kept out of the request and each line of a short option list goes in on its own
+            units_by_text = {t: split_units(t, input_lang) for t in pending_texts}
+            texts_to_translate = list(dict.fromkeys(
+                u for _, units in units_by_text.values() for u in units if u.strip() and worth_translating(u, input_lang, target_lang)
+            ))
 
-            cache_on = self._translation_cache_enabled and self._translation_cache is not None
-            provider_tier = PROVIDER_TIERS.get(self._translation_provider, 0)
+            # Live mode forces the cache on: repeated OCR passes would otherwise re-bill every sentence.
+            cache_on = (self._translation_cache_enabled or self._translation_mode == "live") and self._translation_cache is not None
+            cache_provider, provider_tier = self._cache_provider_tier()
 
             cached = {}
-            if cache_on and texts_to_translate:
+            if cache_on and texts_to_translate and not fresh:
                 try:
                     cached = await self._cache_get(texts_to_translate, input_lang, target_lang, provider_tier)
                 except Exception as e:
                     logger.warning(f"Translation cache read failed, translating everything: {e}")
 
-            if cache_on:
-                to_request, seen = [], set()
-                for t in texts_to_translate:
-                    if t not in cached and t not in seen:
-                        seen.add(t)
-                        to_request.append(t)
-            else:
-                to_request = texts_to_translate
+            to_request = [t for t in texts_to_translate if t not in cached]
+
+            def shown(source, translation):
+                # A failed item shows its original text, and a translation in the wrong script is no translation.
+                return source if translation is None or off_script(translation, input_lang, target_lang) else translation
+
+            def settled(region, by_unit):
+                glyph, units = units_by_text[asked_text(region)]
+                return settle(region, assemble(glyph, units, [by_unit.get(u, u) for u in units]))
+
+            finished = {s: shown(s, t) for s, t in cached.items()}
+            waiting = {i: set(units_by_text[asked_text(r)][1]).intersection(to_request)
+                       for i, r in enumerate(text_regions) if r.get("translatedText") is None}
+
+            def on_ready(source, translation):
+                finished[source] = shown(source, translation)
+                for i in [i for i, units in waiting.items() if units <= finished.keys()]:
+                    del waiting[i]
+                    ready.append([i, settled(text_regions[i], finished)])
 
             start_time = time.time()
-            requested = await self._provider_manager.translate_text(
-                to_request, source_lang=input_lang, target_lang=target_lang
-            ) if to_request else []
+            # Asked at the same time as the text itself, so a label does not wait for its colours.
+            inked = asyncio.create_task(self._with_ink_words(text_regions, input_lang, target_lang, fresh=fresh))
+            try:
+                requested = await self._provider_manager.translate_text(
+                    to_request, source_lang=input_lang, target_lang=target_lang,
+                    on_ready=on_ready if self._translation_mode != "live" else None
+                ) if to_request else []
+            except EngineHungError as e:
+                if self._translation_mode != "live":
+                    raise
+                # Live asks again by itself for a label that failed, after an error it would soon give up.
+                logger.error(f"Translation gave no answer: {e}")
+                requested = [None] * len(to_request)
             elapsed = time.time() - start_time
             logger.info(f"Translation completed in {elapsed:.2f}s, {len(to_request)} new / {len(cached)} cached")
             for i, (src, dst) in enumerate(zip(to_request, requested)):
@@ -2837,28 +3716,24 @@ class Plugin:
             if cache_on and any(normalize(s) != normalize(t) for s, t in translated):
                 # A full disk or damaged cache must not cost the user the translation
                 try:
-                    await self._cache_put(translated, input_lang, target_lang, self._translation_provider)
+                    await self._cache_put(translated, input_lang, target_lang, cache_provider, replace=fresh)
                 except Exception as e:
                     logger.warning(f"Could not save translations to the cache: {e}")
 
-            # A failed item shows its original text, flagged so the frontend does not
-            # mistake it for an identical translation and hide it.
             failed = {s for s, t in zip(to_request, requested) if t is None}
-            result_map = {s: (t if t is not None else s) for s, t in zip(to_request, requested)}
-            result_map.update(cached)
             if failed:
                 logger.warning(f"{len(failed)} of {len(to_request)} translations failed (shown untranslated)")
+            result_map = {s: shown(s, t) for s, t in [*zip(to_request, requested), *cached.items()]}
 
+            await asyncio.wait({inked}, timeout=INK_WORDS_WAIT_LIVE_S if self._translation_mode == "live" else INK_WORDS_WAIT_S)
             translated_regions = []
-            for region in text_regions:
+            for region in inked.result() if inked.done() else text_regions:
                 if region.get("translatedText") is not None:
-                    translated_regions.append(region)
+                    translated_regions.append({**region, "translatedText": finalize(region["text"], region["translatedText"])})
                 else:
-                    text = region["text"]
                     translated_regions.append({
-                        **region,
-                        "translatedText": result_map.get(text, text),
-                        "translationFailed": text in failed and text not in cached,
+                        **settled(region, result_map),
+                        "failed": not failed.isdisjoint(units_by_text[asked_text(region)][1]),
                     })
 
             logger.debug(f"Returning {len(translated_regions)} translated regions (from {len(text_regions)} input regions)")
@@ -2873,10 +3748,148 @@ class Plugin:
         except RateLimitError as e:
             logger.error(f"Rate limit during translation: {e}")
             return {"error": "rate_limit_error", "message": str(e)}
+        except EngineHungError as e:
+            logger.error(f"Translation gave no answer: {e}")
+            return {"error": "model_not_available", "message": f"{e}.\nTry again"}
         except Exception as e:
             logger.error(f"Translation error: {e}")
             logger.error(traceback.format_exc())
             return None
+        finally:
+            self._live_inflight -= 1
+            self._live_last_activity = time.monotonic()
+
+    async def shorter_translations(self, pairs, target_language=None, input_language=None):
+        """For each [source, translation on screen] the shorter ways to say it, None where no answer came."""
+        target_lang = target_language or self._target_language
+        input_lang = input_language or self._input_language
+        try:
+            if not pairs or not self._provider_manager:
+                return []
+            units_by_text = {s: split_units(s, input_lang) for s, _ in pairs}
+            units = list(dict.fromkeys(
+                u for _, us in units_by_text.values() for u in us if u.strip() and worth_translating(u, input_lang, target_lang)
+            ))
+            cache = self._translation_cache if (self._translation_cache_enabled or self._translation_mode == "live") else None
+            known = await self._versions_get(units, input_lang, target_lang) if cache else {}
+            missing = [u for u in units if u not in known]
+            if missing:
+                answers = await self._provider_manager.translation_versions(missing, input_lang, target_lang)
+                fresh = {u: a for u, a in zip(missing, answers) if a is not None}
+                logger.info(f"Shorter translations: {len(fresh)} of {len(missing)} asked, {len(known)} cached")
+                if cache:
+                    await self._versions_put(fresh, input_lang, target_lang)
+                known.update(fresh)
+
+            out = []
+            for source, shown in pairs:
+                glyph, us = units_by_text[source]
+                asked = [u for u in us if u in units]
+                if not asked or any(u not in known for u in asked):
+                    out.append([] if not asked else None)
+                    continue
+                # An option list takes the same choice for all its lines.
+                per_unit = [known.get(u) or [u] for u in us]
+                whole = [assemble(glyph, us, [v[min(k, len(v) - 1)] for v in per_unit]) for k in range(max(len(v) for v in per_unit))]
+                out.append([v for v in usable_shorter(source, shown, whole) if not off_script(v, input_lang, target_lang)])
+            return out
+        except Exception as e:
+            logger.error(f"Shorter translations failed: {e}")
+            return None
+
+    async def get_enabled_state(self):
+        return await self.get_setting("enabled", True)
+
+    async def get_input_language(self):
+        return self._input_language
+
+    async def set_input_language(self, language):
+        return await self.set_setting("input_language", language)
+
+    async def get_confidence_threshold(self):
+        return self._confidence_threshold
+
+    async def set_confidence_threshold(self, threshold: float):
+        return await self.set_setting("confidence_threshold", threshold)
+
+    async def get_pause_game_on_overlay(self):
+        return self._pause_game_on_overlay
+
+    async def set_pause_game_on_overlay(self, enabled: bool):
+        self._pause_game_on_overlay = enabled
+        return await self.set_setting("pause_game_on_overlay", enabled)
+
+    async def get_target_language(self):
+        return self._target_language
+
+    async def set_target_language(self, language):
+        return await self.set_setting("target_language", language)
+
+    async def get_input_mode(self):
+        return self._input_mode
+
+    async def set_input_mode(self, mode):
+        return await self.set_setting("input_mode", mode)
+
+    async def clear_translation_cache(self):
+        try:
+            if not self._translation_cache:
+                return {"success": False, "cleared": 0}
+            cleared = await asyncio.to_thread(self._translation_cache.clear)
+            return {"success": True, "cleared": cleared}
+        except Exception as e:
+            logger.error(f"Error clearing translation cache: {e}")
+            return {"success": False, "error": str(e)}
+
+    async def get_translation_cache_stats(self):
+        try:
+            if not self._translation_cache:
+                return {"entries": 0, "hits": 0, "size_bytes": 0}
+            return await asyncio.to_thread(self._translation_cache.stats)
+        except Exception as e:
+            logger.error(f"Error getting translation cache stats: {e}")
+            return {"entries": 0, "hits": 0, "size_bytes": 0}
+
+    async def get_translation_cache_entries(self, limit: int = 300):
+        try:
+            if not self._translation_cache:
+                return []
+            return await asyncio.to_thread(self._translation_cache.list_entries, limit)
+        except Exception as e:
+            logger.error(f"Error getting translation cache entries: {e}")
+            return []
+
+    async def delete_translation_cache_entry(self, source_lang, target_lang, source_text):
+        try:
+            if not self._translation_cache:
+                return {"success": False}
+            removed = await asyncio.to_thread(
+                self._translation_cache.delete_entry, source_lang, target_lang, source_text
+            )
+            return {"success": True, "removed": removed}
+        except Exception as e:
+            logger.error(f"Error deleting translation cache entry: {e}")
+            return {"success": False, "error": str(e)}
+
+    async def evict_translation_cache(self, source_texts, target_language=None, input_language=None):
+        try:
+            if not self._translation_cache or not source_texts:
+                return {"success": True, "removed": 0}
+            input_lang = input_language or self._input_language
+            # The cache holds the units a label was split into, not only the label itself
+            keys = list(source_texts) + [u for t in source_texts for u in split_units(t, input_lang)[1]]
+            target_lang = target_language or self._target_language
+            if self._incognito:
+                # The disk copies stay: a retry in incognito leaves no trace there
+                if self._session_cache is not None:
+                    self._session_cache.delete_many(input_lang, target_lang, keys)
+                return {"success": True, "removed": 0}
+            removed = await asyncio.to_thread(self._translation_cache.delete_many, input_lang, target_lang, keys)
+            logger.info(f"Retry evicted {removed} cached translation(s)")
+            return {"success": True, "removed": removed}
+        except Exception as e:
+            logger.error(f"Error evicting translation cache entries: {e}")
+            return {"success": False, "error": str(e)}
 
     async def send_ntfy_word(self, word: str):
         """Sends a dictionary word, linked so tapping it opens a lookup app on the phone."""
@@ -3049,80 +4062,6 @@ class Plugin:
     async def bookmark_delete_done(self):
         return await self._bookmark_action("delete done", lambda: self._bookmarks.delete_done())
 
-    async def get_enabled_state(self):
-        return await self.get_setting("enabled", True)
-
-    async def get_input_language(self):
-        return self._input_language
-
-    async def set_input_language(self, language):
-        return await self.set_setting("input_language", language)
-
-    async def get_confidence_threshold(self):
-        return self._confidence_threshold
-
-    async def set_confidence_threshold(self, threshold: float):
-        return await self.set_setting("confidence_threshold", threshold)
-
-    async def get_pause_game_on_overlay(self):
-        return self._pause_game_on_overlay
-
-    async def set_pause_game_on_overlay(self, enabled: bool):
-        self._pause_game_on_overlay = enabled
-        return await self.set_setting("pause_game_on_overlay", enabled)
-
-    async def get_target_language(self):
-        return self._target_language
-
-    async def set_target_language(self, language):
-        return await self.set_setting("target_language", language)
-
-    async def get_input_mode(self):
-        return self._input_mode
-
-    async def set_input_mode(self, mode):
-        return await self.set_setting("input_mode", mode)
-
-    async def clear_translation_cache(self):
-        try:
-            if not self._translation_cache:
-                return {"success": False, "cleared": 0}
-            cleared = await asyncio.to_thread(self._translation_cache.clear)
-            return {"success": True, "cleared": cleared}
-        except Exception as e:
-            logger.error(f"Error clearing translation cache: {e}")
-            return {"success": False, "error": str(e)}
-
-    async def get_translation_cache_stats(self):
-        try:
-            if not self._translation_cache:
-                return {"entries": 0, "hits": 0, "size_bytes": 0}
-            return await asyncio.to_thread(self._translation_cache.stats)
-        except Exception as e:
-            logger.error(f"Error getting translation cache stats: {e}")
-            return {"entries": 0, "hits": 0, "size_bytes": 0}
-
-    async def get_translation_cache_entries(self, limit: int = 300):
-        try:
-            if not self._translation_cache:
-                return []
-            return await asyncio.to_thread(self._translation_cache.list_entries, limit)
-        except Exception as e:
-            logger.error(f"Error getting translation cache entries: {e}")
-            return []
-
-    async def delete_translation_cache_entry(self, source_lang, target_lang, source_text):
-        try:
-            if not self._translation_cache:
-                return {"success": False}
-            removed = await asyncio.to_thread(
-                self._translation_cache.delete_entry, source_lang, target_lang, source_text
-            )
-            return {"success": True, "removed": removed}
-        except Exception as e:
-            logger.error(f"Error deleting translation cache entry: {e}")
-            return {"success": False, "error": str(e)}
-
     async def start_hidraw_monitor(self):
         try:
             if self._hidraw_monitor is None:
@@ -3147,6 +4086,12 @@ class Plugin:
             if not self._triton_monitor.running:
                 self._triton_monitor.start()
 
+            if self._custom_monitor is None:
+                self._custom_monitor = CustomBindingMonitor(self._merged_controller_buttons)
+                self._custom_monitor.set_bindings(self._build_custom_bindings())
+            if not self._custom_monitor.running:
+                self._custom_monitor.start()
+
             if hidraw_ok:
                 return {"success": True, "message": "Monitor started"}
             else:
@@ -3163,21 +4108,12 @@ class Plugin:
                 self._evdev_monitor.stop()
             if self._triton_monitor:
                 self._triton_monitor.stop()
+            if self._custom_monitor:
+                self._custom_monitor.stop()
             return {"success": True, "message": "Monitor stopped"}
         except Exception as e:
             logger.error(f"Error stopping hidraw monitor: {e}")
             return {"success": False, "error": str(e)}
-
-    async def get_hidraw_events(self, max_events: int = 10):
-        """Get pending button events from the hidraw monitor."""
-        try:
-            if self._hidraw_monitor and self._hidraw_monitor.running:
-                events = self._hidraw_monitor.get_events(max_events)
-                return {"success": True, "events": events}
-            return {"success": False, "events": [], "error": "Monitor not running"}
-        except Exception as e:
-            logger.error(f"Error getting hidraw events: {e}")
-            return {"success": False, "events": [], "error": str(e)}
 
     async def get_hidraw_button_state(self):
         """Get the current complete button state from both monitors.
@@ -3192,7 +4128,11 @@ class Plugin:
             presses = {}
             any_running = False
 
-            for monitor in (self._hidraw_monitor, self._evdev_monitor, self._triton_monitor):
+            # While calibrating, ignore presses so binding a button doesn't also translate.
+            if self._calibrator is not None and getattr(self._calibrator, "running", False):
+                return {"success": True, "buttons": [], "calibrating": True}
+
+            for monitor in (self._hidraw_monitor, self._evdev_monitor, self._triton_monitor, self._custom_monitor):
                 if monitor and monitor.running:
                     any_running = True
                     buttons.update(monitor.get_button_state())
@@ -3205,6 +4145,9 @@ class Plugin:
         except Exception as e:
             logger.error(f"Error getting hidraw button state: {e}")
             return {"success": False, "buttons": [], "error": str(e)}
+
+    async def get_report_info(self):
+        return {"version": _plugin_version, "log_file": str(log_file)}
 
     async def get_hidraw_status(self):
         """Get hidraw and evdev monitor status for diagnostics."""
@@ -3225,9 +4168,70 @@ class Plugin:
             else:
                 status["triton"] = {"running": False, "initialized": False}
 
+            if self._custom_monitor:
+                status["custom"] = self._custom_monitor.get_status()
+            else:
+                status["custom"] = {"running": False}
+
             return {"success": True, "status": status}
         except Exception as e:
             logger.error(f"Error getting hidraw status: {e}")
+            return {"success": False, "error": str(e)}
+
+    def _build_custom_bindings(self):
+        bindings = {}
+        if isinstance(self._custom_binding, dict):
+            bindings["CUSTOM_SHORTCUT"] = self._custom_binding
+        if isinstance(self._pause_custom_binding, dict):
+            bindings["CUSTOM_PAUSE"] = self._pause_custom_binding
+        if isinstance(self._toggle_custom_binding, dict):
+            bindings["CUSTOM_TOGGLE"] = self._toggle_custom_binding
+        if isinstance(self._retry_custom_binding, dict):
+            bindings["CUSTOM_RETRY"] = self._retry_custom_binding
+        return bindings
+
+    def _merged_controller_buttons(self):
+        buttons = set()
+        try:
+            if self._hidraw_monitor and self._hidraw_monitor.running:
+                buttons.update(self._hidraw_monitor.get_button_state())
+            if self._evdev_monitor and self._evdev_monitor.running:
+                buttons.update(self._evdev_monitor.get_button_state())
+            if self._triton_monitor and self._triton_monitor.running:
+                buttons.update(self._triton_monitor.get_button_state())
+        except Exception:
+            pass
+        return buttons
+
+    async def start_calibration(self):
+        try:
+            if self._calibrator is None:
+                self._calibrator = ButtonCalibrator(self._merged_controller_buttons)
+            self._calibrator.start()
+            return {"success": True, "phase": "WAITING"}
+        except Exception as e:
+            logger.error(f"Error starting calibration: {e}")
+            return {"success": False, "error": str(e)}
+
+    async def poll_calibration(self):
+        try:
+            if self._calibrator is None:
+                return {"success": False, "phase": "IDLE",
+                        "descriptor": None, "label": None, "matched_input_mode": None,
+                        "pressed": "", "progress": 0.0}
+            return {"success": True, **self._calibrator.get_state()}
+        except Exception as e:
+            logger.error(f"Error polling calibration: {e}")
+            return {"success": False, "phase": "IDLE",
+                    "descriptor": None, "label": None, "error": str(e)}
+
+    async def cancel_calibration(self):
+        try:
+            if self._calibrator:
+                self._calibrator.cancel()
+            return {"success": True}
+        except Exception as e:
+            logger.error(f"Error cancelling calibration: {e}")
             return {"success": False, "error": str(e)}
 
     # -- quickmt-ja-en model management API --
@@ -3251,7 +4255,9 @@ class Plugin:
         return True
 
     async def delete_quickmt_model(self):
-        return bool(self._provider_manager and self._provider_manager.delete_quickmt_model())
+        if not self._provider_manager:
+            return False
+        return bool(await asyncio.to_thread(self._provider_manager.delete_quickmt_model))
 
     # -- NLLB model management API --
 
@@ -3277,7 +4283,7 @@ class Plugin:
         try:
             if not self._provider_manager:
                 return False
-            return self._provider_manager.delete_nllb_model()
+            return await asyncio.to_thread(self._provider_manager.delete_nllb_model)
         except Exception as e:
             logger.error(f"Error deleting NLLB model: {e}")
             return False
@@ -3300,17 +4306,64 @@ class Plugin:
             logger.error(f"Error clearing NLLB download error: {e}")
             return False
 
+    # -- Sugoi model management API --
+
+    async def get_sugoi_model_status(self):
+        try:
+            if not self._provider_manager:
+                return {"downloaded": False, "size": 0, "downloading": False, "progress": 0, "error": None}
+            return self._provider_manager.get_sugoi_model_status()
+        except Exception as e:
+            logger.error(f"Error getting Sugoi model status: {e}")
+            return {"downloaded": False, "size": 0, "downloading": False, "progress": 0, "error": str(e)}
+
+    async def download_sugoi_model(self):
+        try:
+            if not self._provider_manager:
+                return False
+            return self._provider_manager.download_sugoi_model()
+        except Exception as e:
+            logger.error(f"Error starting Sugoi model download: {e}")
+            return False
+
+    async def delete_sugoi_model(self):
+        try:
+            if not self._provider_manager:
+                return False
+            return await asyncio.to_thread(self._provider_manager.delete_sugoi_model)
+        except Exception as e:
+            logger.error(f"Error deleting Sugoi model: {e}")
+            return False
+
+    async def cancel_sugoi_download(self):
+        try:
+            if self._provider_manager:
+                self._provider_manager.cancel_sugoi_download()
+            return True
+        except Exception as e:
+            logger.error(f"Error cancelling Sugoi download: {e}")
+            return False
+
+    async def clear_sugoi_model_error(self):
+        try:
+            if self._provider_manager:
+                self._provider_manager.clear_sugoi_download_error()
+            return True
+        except Exception as e:
+            logger.error(f"Error clearing Sugoi download error: {e}")
+            return False
+
     # -- Chrome Screen AI download API --
 
     async def get_chromescreenai_status(self):
         try:
             if not self._provider_manager:
-                return {"downloaded": False, "size": 0, "approx_size_mb": 120,
+                return {"downloaded": False, "size": 0, "approx_size_mb": 92,
                         "downloading": False, "progress": 0, "error": None}
             return self._provider_manager.get_chromescreenai_status()
         except Exception as e:
             logger.error(f"Error getting Chrome Screen AI status: {e}")
-            return {"downloaded": False, "size": 0, "approx_size_mb": 120,
+            return {"downloaded": False, "size": 0, "approx_size_mb": 92,
                     "downloading": False, "progress": 0, "error": str(e)}
 
     async def download_chromescreenai(self):
@@ -3344,10 +4397,24 @@ class Plugin:
         try:
             if not self._provider_manager:
                 return False
-            return self._provider_manager.delete_chromescreenai()
+            return await asyncio.to_thread(self._provider_manager.delete_chromescreenai)
         except Exception as e:
             logger.error(f"Error deleting Chrome Screen AI files: {e}")
             return False
+
+    async def update_chromescreenai(self):
+        try:
+            if not self._provider_manager:
+                return {"ok": False, "error": "Backend is not ready"}
+            live_active = self._live_watchdog_task is not None and not self._live_watchdog_task.done()
+            if _processing_lock or live_active:
+                return {"ok": False, "error": "Finish the current translation first"}
+            if not await asyncio.to_thread(self._provider_manager.update_chromescreenai):
+                return {"ok": False, "error": "A download is already running"}
+            return {"ok": True}
+        except Exception as e:
+            logger.error(f"Error starting Chrome Screen AI update: {e}")
+            return {"ok": False, "error": str(e)}
 
     # -- RapidOCR model download API --
 
@@ -3393,7 +4460,7 @@ class Plugin:
         try:
             if not self._provider_manager:
                 return False
-            return self._provider_manager.delete_rapidocr_models()
+            return await asyncio.to_thread(self._provider_manager.delete_rapidocr_models)
         except Exception as e:
             logger.error(f"Error deleting RapidOCR models: {e}")
             return False
@@ -3424,10 +4491,15 @@ class Plugin:
                 self._confidence_threshold = load_setting("confidence_threshold", self._confidence_threshold)
             self._pause_game_on_overlay = load_setting("pause_game_on_overlay", self._pause_game_on_overlay)
             self._quick_toggle_enabled = load_setting("quick_toggle_enabled", self._quick_toggle_enabled)
+            self._translation_mode = load_setting("translation_mode", self._translation_mode)
             self._translation_cache_enabled = bool(
                 load_setting("translation_cache_enabled", self._translation_cache_enabled)
             )
             self._set_incognito(bool(load_setting("incognito", False)))
+            self._custom_binding = self._settings.get_setting("custom_binding", None)
+            self._pause_custom_binding = self._settings.get_setting("pause_custom_binding", None)
+            self._toggle_custom_binding = self._settings.get_setting("toggle_custom_binding", None)
+            self._retry_custom_binding = self._settings.get_setting("retry_custom_binding", None)
 
             os.makedirs(self._screenshotPath, exist_ok=True)
 
@@ -3452,9 +4524,8 @@ class Plugin:
             gemini_api_key = load_api_key("gemini_api_key")
             if gemini_api_key:
                 self._gemini_api_key = gemini_api_key
-            saved_model = self._settings.get_setting("gemini_model", "gemini-3.5-flash-lite")
-            # Google answers 2.5 Flash with 3.5 Flash Lite since December 2026, the
-            # preview is shut down, and there never was a "gemini-3-flash"
+            saved_model = self._settings.get_setting("gemini_model", GEMINI_DEFAULT_MODEL)
+            # Names that were shut down or never existed; older versions offered them
             self._gemini_model = {
                 "gemini-2.5-flash": "gemini-3.5-flash-lite",
                 "gemini-3-flash": "gemini-3-flash-preview",
@@ -3463,34 +4534,37 @@ class Plugin:
 
             saved_ocr_provider = self._settings.get_setting("ocr_provider")
             if saved_ocr_provider is not None:
-                self._ocr_provider = saved_ocr_provider
-                self._use_free_providers = (saved_ocr_provider != "googlecloud")
+                self._chosen_ocr_provider = saved_ocr_provider
             else:
-                self._settings.set_setting("ocr_provider", self._ocr_provider)
+                self._settings.set_setting("ocr_provider", self._chosen_ocr_provider)
 
             # One-shot migration of the old rapidocr default to chromescreenai
             if not self._settings.get_setting("default_ocr_provider_migrated_v1", False):
                 if saved_ocr_provider == "rapidocr":
-                    self._ocr_provider = "chromescreenai"
-                    self._use_free_providers = True
+                    self._chosen_ocr_provider = "chromescreenai"
                     self._settings.set_setting("ocr_provider", "chromescreenai")
                     logger.info("Migrated default OCR provider rapidocr -> chromescreenai")
                 self._settings.set_setting("default_ocr_provider_migrated_v1", True)
+
+            self._ocr_provider = self._ocr_provider_for_mode()
+            self._use_free_providers = (self._ocr_provider != "googlecloud")
 
             # Load translation provider
             saved_translation_provider = self._settings.get_setting("translation_provider")
             if saved_translation_provider is not None:
                 self._translation_provider = saved_translation_provider
             else:
-                if self._ocr_provider == "googlecloud":
+                if self._chosen_ocr_provider == "googlecloud":
                     self._translation_provider = "googlecloud"
                 else:
                     self._translation_provider = "freegoogle"
                 self._settings.set_setting("translation_provider", self._translation_provider)
 
-            # Set up CT2 translation models directory
+            # Set up CT2 translation models directories
             ct2_models_dir = os.path.join(settingsDir, "decky-translator", "models", "nllb")
             os.makedirs(ct2_models_dir, exist_ok=True)
+            sugoi_models_dir = os.path.join(settingsDir, "decky-translator", "models", "sugoi")
+            os.makedirs(sugoi_models_dir, exist_ok=True)
 
             # Same parent as NLLB so both share the plugin uninstall lifecycle.
             screenai_models_dir = os.path.join(settingsDir, "decky-translator", "models")
@@ -3532,6 +4606,7 @@ class Plugin:
             # Initialize provider manager
             self._provider_manager = ProviderManager()
             self._provider_manager.set_gemini_model(self._gemini_model)
+            self._provider_manager.set_ocr_language(self._input_language)
             self._provider_manager.configure(
                 use_free_providers=self._use_free_providers,
                 google_api_key=google_api_key,
@@ -3539,45 +4614,28 @@ class Plugin:
                 ocr_provider=self._ocr_provider,
                 translation_provider=self._translation_provider,
                 ct2_models_dir=ct2_models_dir,
+                sugoi_models_dir=sugoi_models_dir,
                 screenai_models_dir=screenai_models_dir,
                 rapidocr_models_dir=rapidocr_models_dir,
             )
+            # One pRPC call in a thread, so the Engines page already knows about a newer build when it opens.
+            self._provider_manager.schedule_chromescreenai_update_check()
 
             # Load and apply RapidOCR-specific settings
             if self._settings.get_setting("custom_recognition_settings", False):
                 self._rapidocr_confidence = load_setting("rapidocr_confidence", self._rapidocr_confidence)
                 self._rapidocr_box_thresh = load_setting("rapidocr_box_thresh", self._rapidocr_box_thresh)
                 self._rapidocr_unclip_ratio = load_setting("rapidocr_unclip_ratio", self._rapidocr_unclip_ratio)
-            self._rapidocr_persistent_mode = bool(
-                load_setting("rapidocr_persistent_mode", self._rapidocr_persistent_mode)
-            )
-            self._chromescreenai_persistent_mode = bool(
-                load_setting("chromescreenai_persistent_mode", self._chromescreenai_persistent_mode)
-            )
-            self._ct2_persistent_mode = bool(
-                load_setting("ct2_persistent_mode", self._ct2_persistent_mode)
-            )
+            self._ct2_model = load_setting("ct2_model", self._ct2_model)
+            self._provider_manager.set_ct2_model(self._ct2_model)
             self._provider_manager.set_rapidocr_confidence(self._rapidocr_confidence)
             self._provider_manager.set_rapidocr_box_thresh(self._rapidocr_box_thresh)
             self._provider_manager.set_rapidocr_unclip_ratio(self._rapidocr_unclip_ratio)
-            # Only spin up the worker if the plugin is enabled right now;
-            # the preference is always stored so re-enable can pick it up.
-            plugin_enabled_at_boot = self._settings.get_setting("enabled", True)
-            self._provider_manager.set_workers_enabled(plugin_enabled_at_boot)
-            self._provider_manager.set_rapidocr_persistent_mode(
-                self._rapidocr_persistent_mode,
-                apply_to_provider=plugin_enabled_at_boot,
-            )
-            self._provider_manager.set_chromescreenai_persistent_mode(
-                self._chromescreenai_persistent_mode,
-                apply_to_provider=plugin_enabled_at_boot
-                                  and self._ocr_provider == "chromescreenai",
-            )
-            self._provider_manager.set_ct2_persistent_mode(
-                self._ct2_persistent_mode,
-                apply_to_provider=plugin_enabled_at_boot
-                                  and self._translation_provider == "ct2",
-            )
+            self._provider_manager.set_plugin_on(self._settings.get_setting("enabled", True))
+            self._provider_manager.set_live_mode(self._translation_mode == "live")
+            loop = asyncio.get_running_loop()
+            self._provider_manager.on_download_finished(lambda: loop.call_soon_threadsafe(self._update_engines))
+            self._update_engines()
 
             # Apply debug_mode log level
             if self._settings.get_setting("debug_mode", False):
@@ -3594,7 +4652,7 @@ class Plugin:
             if self._hidraw_monitor.start():
                 logger.info("Hidraw button monitor started")
             else:
-                logger.warning("Failed to start hidraw button monitor")
+                logger.info("Hidraw button monitor not started")
 
             # Start evdev monitor for external gamepads
             if EVDEV_AVAILABLE:
@@ -3612,6 +4670,11 @@ class Plugin:
             else:
                 logger.info("Triton hidraw monitor not started")
 
+            self._custom_monitor = CustomBindingMonitor(self._merged_controller_buttons)
+            self._custom_monitor.set_bindings(self._build_custom_bindings())
+            self._custom_monitor.start()
+            logger.info("Custom binding monitor started")
+
         except Exception as e:
             logger.error(f"Error during initialization: {e}")
             logger.error(traceback.format_exc())
@@ -3620,14 +4683,29 @@ class Plugin:
     async def _unload(self):
         logger.info("Unloading plugin")
         try:
-            await self.resume_left_paused()
+            # Goes first: Decky kills the plugin after 5 s, and nothing could unfreeze the game after that.
+            await self.resume_game()
+
+            task = self._live_watchdog_task
+            self._live_watchdog_task = None
+            if task:
+                task.cancel()
+            if self._engines_task:
+                self._engines_task.cancel()
 
             if self._provider_manager:
                 self._provider_manager.shutdown()
 
+            for name in ("live_capture.png", "live_capture.jpg", "live_capture.dtraw", "base_plane.png"):
+                try:
+                    os.remove(f"{self._screenshotPath}/{name}")
+                except OSError:
+                    pass
+
             if self._translation_cache:
                 self._translation_cache.close()
                 self._translation_cache = None
+
             if self._session_cache:
                 self._session_cache.clear()
 
@@ -3646,6 +4724,10 @@ class Plugin:
             if self._triton_monitor:
                 self._triton_monitor.stop()
                 self._triton_monitor = None
+
+            if self._custom_monitor:
+                self._custom_monitor.stop()
+                self._custom_monitor = None
 
             if self._hidraw_monitor:
                 self._hidraw_monitor.stop()

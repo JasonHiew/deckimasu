@@ -15,15 +15,16 @@ function toBlob(imageData: string): Blob {
  * Draws the screenshot on a canvas. An image element with a data: URL looks the same, but
  * Chromium keeps every such URL (the whole screenshot, about 2 MB) and its decoded
  * picture after the element is gone, so Steam's memory grew with each capture.
- * onDrawn runs once the canvas has the size of the screenshot, before it is painted.
+ * onDrawn runs once the canvas holds the screenshot, before it is painted. It is given the
+ * picture that was drawn: a newer one may be on its way already.
  */
 export const Screenshot: VFC<{
     imageData: string;
     canvasRef: RefObject<HTMLCanvasElement>;
-    onDrawn: () => void;
+    onDrawn: (imageData: string) => void;
     style: CSSProperties;
 }> = ({ imageData, canvasRef, onDrawn, style }) => {
-    const [drawn, setDrawn] = useState(0); // how many pictures so far
+    const [drawn, setDrawn] = useState<{ count: number; imageData: string }>({ count: 0, imageData: '' });
     const onDrawnRef = useRef(onDrawn);
     onDrawnRef.current = onDrawn;
 
@@ -41,20 +42,20 @@ export const Screenshot: VFC<{
             } finally {
                 bitmap.close();
             }
-            setDrawn(n => n + 1);
+            setDrawn(d => ({ count: d.count + 1, imageData }));
         })().catch(error => {
             logger.error('Screenshot', 'Could not draw the screenshot', error);
             if (cancelled) return;
             // The labels still need a picture's size to be placed by
             canvas.width = 1280;
             canvas.height = 800;
-            setDrawn(n => n + 1);
+            setDrawn(d => ({ count: d.count + 1, imageData }));
         });
         return () => { cancelled = true; };
     }, [imageData]);
 
     useLayoutEffect(() => {
-        if (drawn) onDrawnRef.current();
+        if (drawn.count) onDrawnRef.current(drawn.imageData);
     }, [drawn]);
 
     // Gives the pixels back at once instead of at some later garbage collection
@@ -63,5 +64,5 @@ export const Screenshot: VFC<{
         return () => { if (canvas) canvas.width = canvas.height = 0; };
     }, []);
 
-    return <canvas ref={canvasRef} width={0} height={0} style={{ ...style, display: drawn ? undefined : 'none' }} />;
+    return <canvas ref={canvasRef} width={0} height={0} style={{ ...style, display: drawn.count ? undefined : 'none' }} />;
 };

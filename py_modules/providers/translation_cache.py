@@ -1,5 +1,6 @@
 import os
 import re
+import json
 import time
 import sqlite3
 import logging
@@ -11,6 +12,7 @@ logger = logging.getLogger(__name__)
 PROVIDER_TIERS = {
     "ct2": 1,
     "quickmt": 1,
+    "ct2_sugoi": 1.5,
     "freegoogle": 2,
     "googlecloud": 3,
     "gemini_vision": 3,
@@ -18,12 +20,28 @@ PROVIDER_TIERS = {
 
 # When exceeded, the least recently used rows are dropped
 MAX_ROWS = 50000
+MAX_VERSION_ROWS = 5000
 
 _WHITESPACE = re.compile(r"\s+")
+# Some games put a space before punctuation; the key ignores it so the same line hits either way
+_SPACE_BEFORE_PUNCT = re.compile(r" ([,.!?;:])")
+
+# Bumped when cache_key changes shape or saved translations went bad, so an existing database is put right once
+KEY_VERSION = 2
 
 
+def _fold(text):
+    return _SPACE_BEFORE_PUNCT.sub(r"\1", _WHITESPACE.sub(" ", text.strip()))
+
+
+# Dictionary lookups ignore case, a word capitalized at a sentence start is still the same entry
 def normalize(text):
-    return _WHITESPACE.sub(" ", text.strip()).casefold()
+    return _fold(text).casefold()
+
+
+# The cache keeps the case, an all-caps label and the same word in lower case may translate differently
+def cache_key(text):
+    return _fold(text)
 
 
 class TranslationCache:
@@ -50,17 +68,51 @@ class TranslationCache:
             )
             """
         )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS versions (
+                source_lang   TEXT NOT NULL,
+                target_lang   TEXT NOT NULL,
+                norm_text     TEXT NOT NULL,
+                versions      TEXT NOT NULL,
+                PRIMARY KEY (source_lang, target_lang, norm_text)
+            )
+            """
+        )
         cols = [r[1] for r in self._conn.execute("PRAGMA table_info(translations)")]
         if "source_text" not in cols:
             self._conn.execute("ALTER TABLE translations ADD COLUMN source_text TEXT")
         self._conn.commit()
+        self._rebuild_keys()
+
+    def _rebuild_keys(self):
+        if self._conn.execute("PRAGMA user_version").fetchone()[0] >= KEY_VERSION:
+            return
+        # Free Google used to translate wrapped sentences row by row
+        self._conn.execute("DELETE FROM translations WHERE provider='freegoogle' AND instr(source_text, char(10)) > 0")
+        rows = self._conn.execute("SELECT rowid, source_text, norm_text FROM translations").fetchall()
+        changed = dropped = 0
+        for rowid, source_text, old_key in rows:
+            key = cache_key(source_text) if source_text else old_key
+            if key == old_key:
+                continue
+            try:
+                self._conn.execute("UPDATE translations SET norm_text=? WHERE rowid=?", [key, rowid])
+                changed += 1
+            except sqlite3.IntegrityError:
+                # Two old rows fold onto one new key; the one already holding it stays
+                self._conn.execute("DELETE FROM translations WHERE rowid=?", [rowid])
+                dropped += 1
+        self._conn.execute(f"PRAGMA user_version={int(KEY_VERSION)}")
+        self._conn.commit()
+        logger.info(f"Translation cache keys rebuilt: {changed} updated, {dropped} duplicates dropped, {len(rows)} rows")
 
     def get_many(self, texts, source_lang, target_lang, min_tier, touch=True):
         """touch=False reads without updating hit_count/last_used_at (incognito)."""
         norm_by_input = {}
         for text in texts:
             if text and text.strip():
-                norm_by_input[text] = normalize(text)
+                norm_by_input[text] = cache_key(text)
         if not norm_by_input:
             return {}
 
@@ -97,21 +149,22 @@ class TranslationCache:
             if norm in translation_by_norm
         }
 
-    def put_many(self, pairs, source_lang, target_lang, tier, provider):
+    def put_many(self, pairs, source_lang, target_lang, tier, provider, replace=False):
         now = int(time.time())
         rows = []
         for text, translation in pairs:
             if not text or not text.strip() or not translation:
                 continue
-            rows.append((source_lang, target_lang, normalize(text), text,
+            rows.append((source_lang, target_lang, cache_key(text), text,
                          translation, tier, provider, now, now))
         if not rows:
             return
 
+        # Only a higher tier may overwrite, except a user retry, which replaces whatever they rejected
+        tier_guard = "" if replace else "WHERE excluded.tier > translations.tier"
         with self._lock:
-            # Only a higher tier may overwrite
             self._conn.executemany(
-                """
+                f"""
                 INSERT INTO translations
                     (source_lang, target_lang, norm_text, source_text, translation,
                      tier, provider, created_at, last_used_at)
@@ -122,12 +175,30 @@ class TranslationCache:
                     tier = excluded.tier,
                     provider = excluded.provider,
                     last_used_at = excluded.last_used_at
-                WHERE excluded.tier > translations.tier
+                {tier_guard}
                 """,
                 rows,
             )
             self._conn.commit()
             self._evict_if_needed()
+
+    def get_versions(self, texts, source_lang, target_lang):
+        with self._lock:
+            rows = {t: self._conn.execute(
+                "SELECT versions FROM versions WHERE source_lang=? AND target_lang=? AND norm_text=?",
+                [source_lang, target_lang, cache_key(t)],
+            ).fetchone() for t in texts}
+        return {t: json.loads(r[0]) for t, r in rows.items() if r}
+
+    def put_versions(self, versions_by_text, source_lang, target_lang):
+        rows = [(source_lang, target_lang, cache_key(t), json.dumps(v, ensure_ascii=False)) for t, v in versions_by_text.items()]
+        if not rows:
+            return
+        with self._lock:
+            self._conn.executemany("INSERT OR REPLACE INTO versions VALUES (?, ?, ?, ?)", rows)
+            self._conn.execute(
+                "DELETE FROM versions WHERE rowid NOT IN (SELECT rowid FROM versions ORDER BY rowid DESC LIMIT ?)", [MAX_VERSION_ROWS])
+            self._conn.commit()
 
     def _evict_if_needed(self):
         count = self._conn.execute("SELECT COUNT(*) FROM translations").fetchone()[0]
@@ -149,6 +220,7 @@ class TranslationCache:
         with self._lock:
             count = self._conn.execute("SELECT COUNT(*) FROM translations").fetchone()[0]
             self._conn.execute("DELETE FROM translations")
+            self._conn.execute("DELETE FROM versions")
             self._conn.commit()
             self._conn.execute("VACUUM")
         return count
@@ -181,9 +253,25 @@ class TranslationCache:
 
     def delete_entry(self, source_lang, target_lang, source_text):
         with self._lock:
+            key = [source_lang, target_lang, cache_key(source_text)]
+            cur = self._conn.execute("DELETE FROM translations WHERE source_lang=? AND target_lang=? AND norm_text=?", key)
+            self._conn.execute("DELETE FROM versions WHERE source_lang=? AND target_lang=? AND norm_text=?", key)
+            self._conn.commit()
+        return cur.rowcount
+
+    def delete_many(self, source_lang, target_lang, source_texts):
+        norms = list({cache_key(t) for t in source_texts if t and t.strip()})
+        if not norms:
+            return 0
+        placeholders = ",".join("?" for _ in norms)
+        with self._lock:
             cur = self._conn.execute(
-                "DELETE FROM translations WHERE source_lang=? AND target_lang=? AND norm_text=?",
-                [source_lang, target_lang, normalize(source_text)],
+                f"DELETE FROM translations WHERE source_lang=? AND target_lang=? AND norm_text IN ({placeholders})",
+                [source_lang, target_lang, *norms],
+            )
+            self._conn.execute(
+                f"DELETE FROM versions WHERE source_lang=? AND target_lang=? AND norm_text IN ({placeholders})",
+                [source_lang, target_lang, *norms],
             )
             self._conn.commit()
         return cur.rowcount
@@ -202,6 +290,7 @@ class SessionCache:
     it is emptied when incognito is turned off or the plugin unloads."""
 
     def __init__(self):
+        self._versions = {}  # (source_lang, target_lang, norm) -> shorter translations
         self._rows = {}  # (source_lang, target_lang, norm) -> (translation, tier)
         self._lock = threading.Lock()
 
@@ -211,28 +300,48 @@ class SessionCache:
             for text in texts:
                 if not text or not text.strip():
                     continue
-                hit = self._rows.get((source_lang, target_lang, normalize(text)))
+                hit = self._rows.get((source_lang, target_lang, cache_key(text)))
                 if hit and hit[1] >= min_tier:
                     out[text] = hit[0]
         return out
 
-    def put_many(self, pairs, source_lang, target_lang, tier):
+    def put_many(self, pairs, source_lang, target_lang, tier, replace=False):
         with self._lock:
             for text, translation in pairs:
                 if not text or not text.strip() or not translation:
                     continue
-                key = (source_lang, target_lang, normalize(text))
+                key = (source_lang, target_lang, cache_key(text))
                 old = self._rows.get(key)
-                if old is None or tier > old[1]:
+                if replace or old is None or tier > old[1]:
                     self._rows.pop(key, None)
                     self._rows[key] = (translation, tier)
             while len(self._rows) > SESSION_MAX_ROWS:
                 self._rows.pop(next(iter(self._rows)))
 
+    def delete_many(self, source_lang, target_lang, texts):
+        with self._lock:
+            for text in texts:
+                key = (source_lang, target_lang, cache_key(text or ""))
+                self._rows.pop(key, None)
+                self._versions.pop(key, None)
+
+    def get_versions(self, texts, source_lang, target_lang):
+        with self._lock:
+            found = {t: self._versions.get((source_lang, target_lang, cache_key(t))) for t in texts}
+        return {t: v for t, v in found.items() if v is not None}
+
+    def put_versions(self, versions_by_text, source_lang, target_lang):
+        with self._lock:
+            for text, versions in versions_by_text.items():
+                self._versions[(source_lang, target_lang, cache_key(text))] = versions
+            while len(self._versions) > SESSION_MAX_ROWS:
+                self._versions.pop(next(iter(self._versions)))
+
     def clear(self):
         with self._lock:
             count = len(self._rows)
             self._rows.clear()
+            self._versions.clear()
         return count
 
     def __len__(self):

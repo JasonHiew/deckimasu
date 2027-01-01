@@ -12,16 +12,18 @@ Decky Translator is a [Decky Loader](https://github.com/SteamDeckHomebrew/decky-
 
 - **Dictionary lookup on the overlay.** Tap a text box (or press A on it) to open its text in a Yomitan-style popup with readings, furigana, definitions, frequency ranks and conjugation (食べさせられなかった → 食べる).
 - **Pitch accent graphs.** Each word shows its accent the way most dictionaries draw it: high and low dots joined by lines, with a hollow dot for the following particle and the pattern name (平板, 頭高, 中高, 尾高).
-- **Bookmarks.** ☆ Save a word (or press A) to look it up later. The Bookmarks tab reopens it in the sentence it came from, and lets you add a note, mark it looked up and delete it.
+- **Bookmarks.** ☆ Save a word (or press A) to look it up later. The Saved words page reopens it in the sentence it came from, and lets you add a note, mark it looked up and delete it.
 - **Send to phone with ntfy.** Send a whole text box, or just one word in its dictionary form. Tapping a word notification opens it in a phone dictionary such as Shirabe Jisho.
-- **Cached translations open in the dictionary.** Translation → View Cached Translations: tap an entry or press A to look up words in its original text.
-- **Furigana on the original text.** Show Original and the dictionary popup put readings above the kanji, picked from the installed dictionaries (Dictionary → Learning Aids).
-- **Live subtitles (opt-in, heavy).** Translates the screen every few seconds while you play and draws the translations over the game, which keeps the controller. See [Memory and battery](#memory-and-battery).
-- **Fast offline Japanese → English** with [quickmt ja-en](https://huggingface.co/quickmt/quickmt-ja-en): no web service, so no rate limits, and quick enough for Live subtitles.
+- **Saved translations open in the dictionary.** Engines → View saved translations: tap an entry or press A to look up words in its original text.
+- **Furigana on the original text.** R1 shows the original text with readings above the kanji, and so does the dictionary popup. They are picked from the installed dictionaries (Dictionary → Help with reading).
+- **Fast offline Japanese → English** with [quickmt ja-en](https://huggingface.co/quickmt/quickmt-ja-en): no web service, so no rate limits, and quick enough for Live mode.
 - **Incognito mode.** Nothing about what you read is written to the Deck: new translations stay in memory, caption text stays out of the logs, and saving a bookmark asks twice.
+- **Minimum text size.** Small print is enlarged and larger text stays as it is, and no text covers another.
 - **Full controller navigation** of the overlay and the dictionary, with the D-pad or either stick.
 - **One-step dictionary install:** JMdict, JMnedict, Jiten frequency and a bundled Kanjium pitch accent dictionary. Any other Yomitan dictionary can be added from a .zip.
 - **Deploy from a PC** to the Deck over SSH, staying in Game Mode.
+
+Translation itself, Live mode, the engines and the settings page come from Decky Translator 1.0.0.
 
 ## Screenshots
 
@@ -31,11 +33,11 @@ Tap a text box on the overlay to look its words up, with pitch accent graphs, fr
 
 <table>
   <tr>
-    <td width="34%"><img src="assets/screenshots/bookmarks-tab.png" alt="Bookmarks tab: saved words with readings, a note, and buttons to mark looked up, edit the note and delete"></td>
+    <td width="34%"><img src="assets/screenshots/bookmarks-tab.png" alt="Saved words: saved words with readings, a note, and buttons to mark looked up, edit the note and delete"></td>
     <td><img src="assets/screenshots/bookmark-dictionary.png" alt="A bookmark opened in the full-screen dictionary, in the sentence it was saved from"></td>
   </tr>
   <tr>
-    <td align="center">Bookmarks tab</td>
+    <td align="center">Saved words</td>
     <td align="center">A bookmark reopened in its original sentence</td>
   </tr>
 </table>
@@ -67,7 +69,7 @@ This fork is not in the Decky plugin store. Install it from its release zip:
 3. Press <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/light/qam.svg"><img height="16" alt="QAM" src="assets/icons/dark/qam.svg"></picture>, open the Decky tab <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/light/plug.svg"><img height="16" alt="Decky" src="assets/icons/dark/plug.svg"></picture> and open its settings <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/light/gear.svg"><img height="16" alt="Settings" src="assets/icons/dark/gear.svg"></picture>.
 4. In **General**, turn on **Developer Mode**. Then open **Developer** → **Install Plugin from ZIP file** → **Browse**, and pick `deckimasu.zip`.
 
-On first install Decky downloads the plugin's Python dependencies (about 180 MB), the same ones Decky Translator uses.
+On install Decky downloads the plugin's dependencies, the same ones Decky Translator uses.
 
 - **To update**, install the newer release zip the same way. Deckimasu is not in the Decky store, and has its own name, so the store never replaces it.
 - **Coming from Decky Translator, or from this fork before 1.0** (when it still installed as "Decky Translator"): install Deckimasu, open it once, then **uninstall Decky Translator** in Decky's settings. On its first start Deckimasu moves your settings, dictionaries, downloaded models, bookmarks and cached translations over from Decky Translator's folder (a move, not a copy, so no extra space). Until you uninstall Decky Translator both plugins react to the same buttons.
@@ -75,17 +77,17 @@ On first install Decky downloads the plugin's Python dependencies (about 180 MB)
 
 ## Using it
 
-1. Open the plugin and press **Translate**, or hold **L4** for a quick translation. Hold L4 again to close the overlay. The button can be changed in the Controls tab.
-2. Tap a text box on the overlay, or pick it with the D-pad and press A, to open it in the dictionary. Where boxes would cover each other's text, they are moved apart a little or made smaller.
+1. Open the plugin, choose **Screenshot** or **Live**, and press **Translate** or **Start Live**. Or hold **L4** in the game, and hold it again to close. All settings are behind the gear button; the button to hold is on the Buttons page.
+2. Tap a text box on the overlay, or pick it with the D-pad and press A, to open it in the dictionary. In Live the game keeps the controller: set a **Pick words** button on the Buttons page, which freezes the game so the D-pad can pick.
 3. In the dictionary, tap any character to look up the longest word starting there.
 
 ## Dictionary
 
 The popup shows the box's recognized text at the top; tap a character to look up from there. Results show readings, furigana, pitch accent, frequency ranks and definitions. Tapping a word inside a definition looks it up too (Back returns).
 
-- **Install dictionaries** from the Dictionary tab in one step: JMdict (English), JMnedict (names), Jiten frequency and Kanjium pitch accents. That is about 35 MB to download and 230 MB on disk. The Kanjium pitch dictionary ships inside the plugin, so it installs without downloading. Other Yomitan-format dictionaries can be added from a [.zip file](#installing-a-dictionary-from-a-zip) or a URL.
+- **Install dictionaries** from the Dictionary page of the settings in one step: JMdict (English), JMnedict (names), Jiten frequency and Kanjium pitch accents. That is about 35 MB to download and 230 MB on disk. The Kanjium pitch dictionary ships inside the plugin, so it installs without downloading. Other Yomitan-format dictionaries can be added from a [.zip file](#installing-a-dictionary-from-a-zip) or a URL.
 - Dictionaries can be reordered, disabled, deleted and updated. Updatable ones are checked automatically (weekly by default). Downloads show their size, speed and time left, and retry if the connection stalls.
-- **Learning aids** (Dictionary tab): **Show romaji** adds romaji under each reading and under the pitch graph's syllables, and **Hiragana / katakana chart** opens a kana table with romaji.
+- **Help with reading** (Dictionary page): **Romaji** adds romaji under each reading and under the pitch graph's syllables, and **Hiragana and katakana chart** opens a kana table with romaji.
 - **Pitch accent** is drawn as a graph under the word: a dot per mora, high or low, joined by lines so each rise or drop is a diagonal. The hollow dot after the word is the following particle (が, は). It tells 平板 (stays high: はし [0] 端) from 尾高 (drops onto the particle: はし [2] 橋). The number is the mora the pitch drops after.
 
 ### Installing a dictionary from a .zip
@@ -98,18 +100,18 @@ Any dictionary made for [Yomitan](https://github.com/yomidevs/yomitan) works: te
      ```bash
      scp "アクセント辞典v2.zip" deck@192.168.0.42:~/Downloads/
      ```
-2. Open the plugin's **Dictionary** tab → **Add Dictionaries** → **Import from file**, and pick the .zip. The file picker opens in Downloads.
-3. Wait for the import to finish (the Status section shows progress). The new dictionary is used in lookups straight away.
+2. Open the settings' **Dictionary** page → **Import from file**, and pick the .zip. The file picker opens in Downloads.
+3. Wait for the import to finish (progress is shown at the top). The new dictionary is used in lookups straight away.
 
-If the dictionary has a direct download link, **Install from URL** does the same without copying a file. Links to a dictionary's index `.json` also enable automatic updates.
+If the dictionary has a direct download link, **Install from a link** does the same without copying a file. Links to a dictionary's index `.json` also enable automatic updates.
 
-With more than one pitch dictionary installed, each accent is drawn once even if several dictionaries list it. Reorder, disable or delete dictionaries under **Installed Dictionaries**.
+With more than one pitch dictionary installed, each accent is drawn once even if several dictionaries list it. Reorder, disable or delete dictionaries by selecting them in the list.
 
 ### Bookmarks
 
 Press **☆ Save** on an entry (or A with a controller) to save the word. It turns into ★ Saved; press it again to remove it.
 
-The **Bookmarks** tab lists saved words:
+The **Saved words** page lists them. The bookmark button in the plugin's menu opens it:
 
 - **Open:** tap a word or press A to open it in the dictionary, in the sentence it was saved from.
 - **✓ Looked up:** marks it done (struck through). ↩ undoes it. "Hide looked-up words" hides them.
@@ -121,7 +123,7 @@ Bookmarks are stored separately from the translation cache, with their own copy 
 
 ### Controller
 
-Controller navigation can be turned off under Controls → Controller Navigation (useful if the game reacts to the buttons). The sticks work like the D-pad and repeat while held.
+Controller navigation can be turned off under Buttons → Controller navigation (useful if the game reacts to the buttons). The sticks work like the D-pad and repeat while held.
 
 | Where | Button | Action |
 |-------|--------|--------|
@@ -140,7 +142,7 @@ Controller navigation can be turned off under Controls → Controller Navigation
 | Dictionary | Select | Move the popup to the other side (also the ⇄ button); in the Wide size, between top and bottom (⇅) |
 | Dictionary | Start | Change the popup size: ½, ⅓ or ⅔ of the screen's width, or Wide: full width and about half the height, at the top or bottom, so captions stay visible. Remembered for next time |
 
-The same controls work in the dictionary opened from the Bookmarks tab and from cached translations.
+The same controls work in the dictionary opened from the Saved words page and from saved translations.
 
 ## Memory and battery
 
@@ -149,19 +151,19 @@ The Deck's 16 GB is shared with the game and can't be upgraded, so it is worth k
 | Part | Memory | When |
 |------|--------|------|
 | On-device OCR (Chrome Screen AI) | about **400 MB** | Loaded at the first translation, freed after 10 minutes without one |
-| On-device OCR with **Live subtitles** on | about **400 MB**, all the time | Stays loaded while the toggle is on, and keeps about one CPU core busy |
 | On-device translation: quickmt ja-en | about **300 MB** | Loaded at the first translation, freed after 10 minutes without one |
+| On-device translation: Sugoi V4 | about **300 MB** | The same |
 | On-device translation: NLLB-200 1.3B | well over 1 GB | Loaded while in use |
 | Dictionaries | a few MB | Database connections close after 3 minutes idle |
 | Web providers (Google Translate, OCR.space, Gemini) | none on the Deck | |
 
-**The Input Language setting (Translation tab) does two jobs:** it tells the OCR and translation what language to read, and it decides how much memory on-device OCR uses. With Japanese (or Chinese or Korean) as the input language, the OCR engine only loads the recognizers for those scripts; with auto-detect or any other language it loads all of them (about 550–600 MB). Games often contain graphics it would otherwise mistake for Arabic, Greek or Thai text, and each extra recognizer costs tens of MB: on the Deck this cut the worker from about 550–610 MB to about 400 MB with the same results. Other source languages load every recognizer, as before.
+**The From language does two jobs:** it tells the OCR and translation what language to read, and it decides how much memory on-device OCR uses. With Japanese (or Chinese or Korean) as the input language, the OCR engine only loads the recognizers for those scripts; with auto-detect or any other language it loads all of them (about 550–600 MB). Games often contain graphics it would otherwise mistake for Arabic, Greek or Thai text, and each extra recognizer costs tens of MB: on the Deck this cut the worker from about 550–610 MB to about 400 MB with the same results. Other source languages load every recognizer, as before.
 
-To free the memory straight away, turn Live subtitles off; the OCR model unloads 10 minutes after the last translation.
+Live mode keeps the OCR loaded and busy for as long as it runs.
 
 ## Sending to your phone (ntfy)
 
-Set it up under Controls → Notifications (ntfy) → **Configure ntfy**: the server URL (for example `https://ntfy.sh`), your topic, an optional access token, and the **Word link**. Subscribe to the same topic in the ntfy app on your phone.
+Set it up under Other → **Send to phone (ntfy)**: the server URL (for example `https://ntfy.sh`), your topic, an optional access token, and the **Word link**. Subscribe to the same topic in the ntfy app on your phone.
 
 - **Send to phone** (X) sends the whole text box.
 - **Word** (Y) sends just the word in its dictionary form (行ってしまった → 行く). Tapping the notification opens the **Word link** with that word.
@@ -170,7 +172,7 @@ Nothing is sent by tapping a box; sending is always an explicit button.
 
 ### Opening words in a phone dictionary
 
-The Word link is a link template where `{word}` is replaced by the word. ntfy attaches it to the notification as its click action, so tapping the notification opens it. Configure ntfy has two presets:
+The Word link is a link template where `{word}` is replaced by the word. ntfy attaches it to the notification as its click action, so tapping the notification opens it. That window has two presets:
 
 | Preset | Link | Phone |
 |--------|------|-------|
@@ -204,7 +206,7 @@ type $HOME\.ssh\id_ed25519.pub | ssh deck@192.168.0.42 "mkdir -p ~/.ssh && chmod
 
 ## Translation and OCR
 
-The rest of this README describes the translation side, which comes from Decky Translator unchanged.
+The rest of this README describes the translation side, which comes from Decky Translator.
 
 ![Decky Translator's translation overlay](assets/screenshot_1.jpg)
 
@@ -218,7 +220,7 @@ Decky Translator allows you to choose different Text Recognition and Translation
 
 | Provider                                                                                               | Type      | Description                                                                                            | Requirements              |
 |--------------------------------------------------------------------------------------------------------|-----------|--------------------------------------------------------------------------------------------------------|---------------------------|
-| [**Chrome Screen AI**](https://source.chromium.org/chromium/chromium/src/+/main:services/screen_ai/)   | On-device | OCR using Chromium's screen-ai library. The best recognition quality available                         | One-time 120 MB download  |
+| [**Chrome Screen AI**](https://source.chromium.org/chromium/chromium/src/+/main:services/screen_ai/)   | On-device | OCR using Chromium's screen-ai library. The best recognition quality available, and the only one that Live mode uses                         | One-time 120 MB download  |
 | [**RapidOCR**](https://github.com/RapidAI/RapidOCR)                                                    | On-device | OCR using PP-OCRv5 ONNX models. Alternative solution for on-device recognition                         | One-time 75 MB download   |
 | [**Gemini Vision**](https://ai.google.dev/gemini-api)                                                  | Web       | Recognition and translation in a single API call. Best for stylized/in-game text, but is not very fast | Internet + API key        |
 | [**OCR.space**](https://ocr.space/)                                                                    | Web       | Free EU-based Cloud OCR API with some usage limitations. Good choice if you don't translate very often | Internet                  |
@@ -228,7 +230,8 @@ Decky Translator allows you to choose different Text Recognition and Translation
 
 | Provider                                                                                     | Type      | Description                                                                                                                          | Requirements                |
 |----------------------------------------------------------------------------------------------|-----------|--------------------------------------------------------------------------------------------------------------------------------------|-----------------------------|
-| [**quickmt ja-en**](https://huggingface.co/quickmt/quickmt-ja-en) (this fork)                | On-device | **Japanese → English only.** A 200M-parameter CTranslate2 model: about as accurate as NLLB 1.3B on its benchmark, many times faster (ten caption boxes in ~0.3 s on the Deck), ~300 MB of memory while in use. No rate limits, so it suits Live subtitles. Shows up as "On-Device ja→en" once Japanese and English are picked | One-time 400 MB download    |
+| [**quickmt ja-en**](https://huggingface.co/quickmt/quickmt-ja-en) (this fork)                | On-device | **Japanese → English only.** A 200M-parameter CTranslate2 model: about as accurate as NLLB 1.3B on its benchmark, many times faster (ten caption boxes in ~0.3 s on the Deck), ~300 MB of memory while in use. No rate limits, so it suits Live mode | One-time 400 MB download    |
+| [**Sugoi V4**](https://huggingface.co/JustFrederik/sugoi-v4-ja-en-ct2-int8)                   | On-device | **Japanese → English only**, trained on games and visual novels. Better than quickmt with slang and game terms, and about three times slower | One-time 285 MB download    |
 | [**NLLB-200**](https://huggingface.co/facebook/nllb-200-distilled-1.3B)                      | On-device | Meta's NLLB-200 1.3B distilled model running locally via CTranslate2. Fully offline after download                                   | One-time 1.4 GB download    |
 | [**Gemini Vision**](https://ai.google.dev/gemini-api)                                        | Web       | When Gemini is selected as the OCR provider, it returns the translation in the same call — no separate translation provider needed   | Internet + API key          |
 | [**Google Translate**](https://translate.google.com/)                                        | Web       | It's Google. And it translates                                                                                                       | Internet                    |
@@ -237,82 +240,9 @@ Decky Translator allows you to choose different Text Recognition and Translation
 
 **Note:** Google Cloud and Gemini require an API key but offer a generous free tier for personal use.
 
-<details>
-<summary><h2>How to get Google Cloud API key?</h2></summary>
+### API keys
 
-
-### Step 1: Create a Google Cloud Project
-1. Go to [Google Cloud Console](https://console.cloud.google.com/)
-2. Click "Select a project" at the top, then "New Project"
-3. Give your project a name (any name would work) and click "Create"
-
-### Step 2: Enable Required APIs
-1. Go to [APIs & Services > Library](https://console.cloud.google.com/apis/library)
-2. Search for and enable:
-   - **Cloud Vision API**
-   - **Cloud Translation API**
-
-### Step 3: Create an API Key
-1. Go to [APIs & Services > Credentials](https://console.cloud.google.com/apis/credentials)
-2. Click "Create Credentials" > "API Key"
-   - *Authenticate API calls through a service account*: keep unchecked
-   - Application Restrictions: None
-3. Copy your new API key
-4. If you need to find this API key later - press "Show key" button
-
-![API-Key-page](assets/google-cloud-key-1.jpg)
-![API-Key-modal](assets/google-cloud-key-2.jpg)
-
-
-### Step 4: (Optional) Restrict Your API Key
-For security, you can restrict the API key to only the Vision and Translation APIs:
-1. Click on your API key in the Credentials page
-2. Under "API restrictions", select "Restrict key"
-3. Select "Cloud Vision API" and "Cloud Translation API"
-4. Click "Save"
-
-![API-Key-Restriction](assets/google-cloud-key-4.jpg)
-
-### Step 5: Add API Key to Plugin
-1. Open the Deckimasu plugin on your Steam Deck
-2. Go to the Translation tab
-3. Select Google Cloud Vision and/or Google Cloud Translation as your providers
-4. Click "Set Key"
-5. Enter your Google Cloud API key
-6. Click "Save"
-
-### API Key usually looks like this (but you should have your own):
-![API-Key-SteamOS](assets/google-cloud-key-3.jpg)
-
-### IMPORTANT: NEVER SHARE THIS API KEY WITH ANYONE!
-
-### Pricing Note
-Google Cloud offers a free tier that should be sufficient for personal use:
-- **Vision API**: First 1,000 units/month free
-- **Translation API**: First 500,000 characters/month free
-
-**From my own experience**, even everyday usage of Decky Translator with Google Cloud for both recognition and translation rarely goes beyond their free tier. 
-Only once I had to pay around 1€/month - and that was during VERY active development and testing phase. 
-
-**But if you want to stay on the safe side anyway** - you could set up a budget limit and notification in [Billing > Budgets & Alerts](https://console.cloud.google.com/billing/budgets)
-
-![API-Key-Budget](assets/google-cloud-key-5.jpg)
-
-
-</details>
-
-<details>
-<summary><h2>How to get Gemini API key?</h2></summary>
-
-Gemini Vision uses a separate key from Google Cloud — it comes from Google AI Studio, not the Cloud Console.
-
-1. Go to [Google AI Studio](https://aistudio.google.com/app/apikey)
-2. Sign in with your Google account
-3. Click "Create API key" and pick a project (or let it create one for you)
-4. Copy the key
-5. In the plugin, open the Translation tab, select **Gemini Vision** as the OCR provider, click "Set Key", paste it, and Save
-
-</details>
+Google Cloud and Gemini need your own key: [get a Google Cloud key](guides/google-cloud-key.md) or [get a Gemini key](guides/gemini-key.md). **Never share a key with anyone.**
 
 ## Troubleshooting
 
@@ -320,7 +250,7 @@ Gemini Vision uses a separate key from Google Cloud — it comes from Google AI 
 Try triggering translation again. If persistent, reboot your Steam Deck
 
 ### Translated text is too small
-Set "Minimum Text Size" in the Controls tab: smaller text is enlarged to that size. "Font Scaling" there enlarges all text, for example on a large external monitor
+Set "Minimum text size" on the Look page: smaller text is enlarged to that size. "Text size" there enlarges all text, for example on a large external monitor
 
 ### Plugin says I'm using a wrong API key
 Double-check that you entered it correctly. If the issue persists, please raise an issue - let's investigate it together
@@ -329,7 +259,7 @@ Double-check that you entered it correctly. If the issue persists, please raise 
 Try other combination of text recognition and translation methods. If the problem is on the translation side and also happens with the original Decky Translator, it can be reported to that project's [issue tracker](https://github.com/cat-in-a-box/Decky-Translator/issues). Problems with the dictionary, bookmarks or ntfy belong to this fork.
 
 ### Dictionary downloads are slow or time out
-The plugin retries a stalled download up to 3 times. Some dictionary servers (notably api.jiten.moe) are sometimes slow for everyone; try again later, or download the zip on a PC and install it from a file in the Dictionary tab.
+The plugin retries a stalled download up to 3 times. Some dictionary servers (notably api.jiten.moe) are sometimes slow for everyone; try again later, or download the zip on a PC and import it from a file on the Dictionary page.
 
 ## Third-Party Dependencies
 
@@ -337,7 +267,7 @@ This plugin uses the following third-party components. None of the heavy models 
 
 ### Dictionaries
 
-Installed from the Dictionary tab. The lookup engine (deinflection rules, text normalization, furigana and structured-content rendering) is ported from [Yomitan](https://github.com/yomidevs/yomitan) (GPL-3.0-or-later).
+Installed from the Dictionary page. The lookup engine (deinflection rules, text normalization, furigana and structured-content rendering) is ported from [Yomitan](https://github.com/yomidevs/yomitan) (GPL-3.0-or-later).
 
 | Component | Source | License |
 |-----------|--------|---------|
@@ -392,6 +322,19 @@ Used for offline translation. Downloaded on demand from Hugging Face.
 
 The NLLB-200 weights are licensed by Meta for non-commercial use. The plugin does not redistribute them — the user downloads them directly from Hugging Face on demand.
 
+### Japanese to English models
+
+Downloaded from Hugging Face on demand by the user, not redistributed by the plugin.
+
+| Component | Source | License |
+|-----------|--------|---------|
+| quickmt ja-en | [quickmt/quickmt-ja-en](https://huggingface.co/quickmt/quickmt-ja-en) | See the model page |
+| Sugoi V4 (CT2 int8 conversion) | [JustFrederik/sugoi-v4-ja-en-ct2-int8](https://huggingface.co/JustFrederik/sugoi-v4-ja-en-ct2-int8) | Not specified |
+
+### PipeWire capture helper
+
+The helper that captures the game for Live mode is [in this repository](native) and uses libpipewire (MIT).
+
 ### Python Packages (from PyPI)
 
 | Package | License | Purpose |
@@ -439,6 +382,7 @@ From the original project:
 - [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR), [RapidOCR](https://github.com/RapidAI/RapidOCR) and [MeKo-Christian](https://github.com/MeKo-Christian/paddleocr-onnx) for OCR engine, OCR models and ONNX model exports that make offline text recognition possible
 - [Chromium project](https://www.chromium.org/) for the screen-ai library
 - [Meta AI](https://ai.meta.com/) for the NLLB-200 translation model
+- Sugoi V4's authors and [quickmt](https://huggingface.co/quickmt) for the Japanese to English models
 - [OpenNMT/CTranslate2](https://github.com/OpenNMT/CTranslate2) for the inference engine and [JustFrederik](https://huggingface.co/JustFrederik) for int8 conversion
 - [OCR.space](https://ocr.space/) for the free OCR API
 - [Google](https://google.com/) for Vision, Translation and Gemini API

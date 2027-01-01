@@ -82,5 +82,10 @@ def split_lines(text: str, labels: bool = True) -> List[str]:
     return merged
 
 
+def is_caseless(text: str) -> bool:
+    """Japanese, Chinese, Korean, Arabic or Hindi: no capitals that show whether a line goes on."""
+    return _written_in(text, _CASELESS)
+
+
 def join_wrapped_lines(text: str) -> str:
     return "\n".join(split_lines(text, labels=False)) if "\n" in text else text

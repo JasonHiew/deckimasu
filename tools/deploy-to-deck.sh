@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pushes this checkout's plugin code to a Steam Deck over SSH, without Desktop
 # Mode. Only the plugin's own files are copied (dist, main.py, py_modules/providers,
-# package.json); the Python dependencies already installed in the plugin's bin/
+# bin/dt-pw-capture, package.json); the Python dependencies already installed in the plugin's bin/
 # folder are left alone. Decky Loader live-reloads a plugin when its main.py or
 # dist/index.js changes, so the new version starts within a few seconds.
 #
@@ -60,7 +60,7 @@ ARCHIVE="tmp/deck-update.tgz"
 REMOTE_ARCHIVE="/tmp/deckimasu-update.tgz"
 # main.py goes last so the reload it triggers already sees the new modules
 tar -czf "$ARCHIVE" --exclude='__pycache__' --exclude='*.pyc' --exclude='*.map' \
-    py_modules/providers dist package.json main.py
+    py_modules/providers bin/dt-pw-capture dist package.json main.py
 echo "Update archive: $(du -h "$ARCHIVE" | cut -f1)"
 
 if [ "$DRY_RUN" = 1 ]; then

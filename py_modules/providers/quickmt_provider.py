@@ -13,7 +13,7 @@ import subprocess
 import threading
 from typing import List, Optional
 
-from .base import TranslationProvider, ProviderType
+from .base import TranslationProvider, ProviderType, lower_priority
 from .idle import IdleTimer
 from .model_download import download_file
 from . import python_runtime
@@ -143,6 +143,7 @@ class QuickMTProvider(TranslationProvider):
             "DECKY_PLUGIN_DIR", "/home/deck/homebrew/plugins/deckimasu")
         self._proc: Optional[subprocess.Popen] = None
         self._loaded = False
+        self._low_priority = False
         self._lock = threading.Lock()
         self._idle = IdleTimer(WORKER_IDLE_TIMEOUT, self.shutdown, "quickmt translation worker")
         bin_worker = os.path.join(self._plugin_dir, "bin", "py_modules", "providers", "quickmt_worker.py")
@@ -170,6 +171,12 @@ class QuickMTProvider(TranslationProvider):
     def get_supported_languages(self) -> List[str]:
         return ["ja"]
 
+    def set_low_priority(self, enabled: bool) -> None:
+        """Live mode works while the game runs. Takes effect with a new worker."""
+        if enabled != self._low_priority:
+            self._low_priority = enabled
+            self.shutdown()
+
     def _start_unlocked(self) -> bool:
         if self._proc and self._proc.poll() is None and self._loaded:
             return True
@@ -185,6 +192,8 @@ class QuickMTProvider(TranslationProvider):
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env=env, bufsize=0,
         )
+        if self._low_priority:
+            lower_priority(self._proc)
         self._loaded = False
         reply = self._send_unlocked({"cmd": "load", "model_dir": self._downloader.get_model_dir()})
         if not reply.get("ok"):

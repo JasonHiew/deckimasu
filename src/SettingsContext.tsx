@@ -2,9 +2,18 @@
 import React, { createContext, useContext, useEffect, useReducer } from 'react';
 import { call } from '@decky/api';
 import { GameTranslatorLogic } from './Translator';
-import { InputMode } from './Input';
+import { InputMode, CustomBinding, actionButtons, shortcutButtons, quickToggleButton } from './Input';
+import type { BorderStyle, ControlKeys, TabPlace } from './StatusTab';
+import { MIN_LABEL_OPACITY } from './LabelLook';
+import type { LabelStyle } from './LabelLook';
+import type { FontStyleOption } from './fonts';
 import { logger } from './Logger';
 import { setIncognito } from './incognito';
+
+// A style this version does not have falls back to the first one.
+const knownStyle = (saved: LabelStyle, styles: LabelStyle[]) => (styles.includes(saved) ? saved : styles[0]);
+const shotStyle = (saved: LabelStyle) => knownStyle(saved, ['none', 'glass', 'solid']);
+const liveStyle = (saved: LabelStyle) => knownStyle(saved, ['glass', 'solid']);
 
 // Define the settings interface
 export interface Settings {
@@ -19,11 +28,15 @@ export interface Settings {
     rapidocrConfidence: number; // RapidOCR-specific confidence threshold (0.0-1.0)
     rapidocrBoxThresh: number; // RapidOCR box detection threshold (0.0-1.0)
     rapidocrUnclipRatio: number; // RapidOCR box expansion ratio (1.0-3.0)
-    rapidocrPersistentMode: boolean; // Keep RapidOCR worker alive between requests
-    chromeScreenAiPersistentMode: boolean; // Keep Chrome Screen AI worker alive between requests
-    ct2PersistentMode: boolean; // Keep CT2/NLLB worker alive between requests
+    ct2Model: 'nllb' | 'sugoi';
     pauseGameOnOverlay: boolean; // Setting to control pausing game when overlay is shown
     quickToggleEnabled: boolean; // Quick toggle overlay with right button in combo modes
+    pauseButton: string; // Button to pause live translation for word selection ("none", a hidraw name, or "CUSTOM_PAUSE")
+    toggleLabelsButton: string; // Button to hide/show translation labels ("none", a hidraw name, or "CUSTOM_TOGGLE")
+    pauseCustomBinding: CustomBinding | null; // Custom keyboard/controller binding for the pause action
+    toggleCustomBinding: CustomBinding | null; // Custom keyboard/controller binding for the hide-labels action
+    retryButton: string; // Button to redo the shown translation ("none", a hidraw name, or "CUSTOM_RETRY")
+    retryCustomBinding: CustomBinding | null;
     useFreeProviders: boolean; // Use free providers (OCR.space + free Google Translate) - deprecated, use ocrProvider
     ocrProvider: 'rapidocr' | 'ocrspace' | 'googlecloud' | 'gemini_vision' | 'chromescreenai'; // OCR provider
     translationProvider: 'freegoogle' | 'googlecloud' | 'ct2' | 'quickmt'; // Translation provider
@@ -33,23 +46,37 @@ export interface Settings {
     debugMode: boolean; // Debug mode for verbose console logging
     fontScale: number; // Overlay font scale multiplier for external monitors
     minTextSize: number; // Smallest overlay text in pixels of a 1280x800 screen; 0 matches the game's text
+    borderStyle: BorderStyle; // Line around the screen in the colour of the current state, in both modes
+    tabPlace: TabPlace; // Where the status tab stands on the top edge while no text is in its way
+    showButtonHints: boolean; // List the buttons that work at the moment at the bottom of the screen
+    labelOpacity: number; // How solid the background of a label is, in percent
+    labelStyle: LabelStyle; // What is behind a label in screenshot mode
+    liveLabelStyle: LabelStyle; // The same in live mode, where the game's own text cannot be erased
     groupingPower: number; // Text grouping aggressiveness (0.25 normal - 1.0 huge)
-    translatedTextAlignment: 'left' | 'right' | 'center' | 'justify';
+    translatedTextAlignment: 'auto' | 'left' | 'right' | 'center' | 'justify';
     translatedTextFontFamily: string;
-    translatedTextFontStyle: 'normal' | 'bold' | 'italic' | 'bolditalic';
+    translatedTextFontStyle: FontStyleOption;
     hideIdenticalTranslations: boolean;
     allowLabelGrowth: boolean;
+    shorterTranslations: boolean; // Ask for another translation when one does not fit its place
+    liveKeepTranslation: boolean; // Live mode: a line that grows keeps its last translation until the new one arrives
     customRecognitionSettings: boolean;
     translationCacheEnabled: boolean;
+    customBinding: CustomBinding | null;
+    translationMode: 'screenshot' | 'live';
     incognito: boolean; // New translations stay in RAM, no debug logs, bookmark Save asks first
-    liveSubtitles: boolean; // Translate the screen every few seconds while playing (heavy, opt-in)
     ntfyServerUrl: string; // ntfy server URL (e.g. https://ntfy.example.com)
     ntfyTopic: string; // ntfy topic name
     ntfyToken: string; // ntfy access token, if the topic requires auth
     ntfyWordLink: string; // Link opened when a word notification is tapped; {word} is filled in
     dictionaryAutoUpdateDays: number; // Days between automatic dictionary update checks (0 = never)
     overlayControllerNavigation: boolean; // D-pad/face buttons drive the overlay and dictionary popup
+    hideKofi: boolean;
+    shortcutUses: number; // Translations started with the button, counted up to SHORTCUT_LEARNED
 }
+
+// After this many the menu stops telling which button to hold.
+export const SHORTCUT_LEARNED = 3;
 
 // Define action types
 type SettingsAction =
@@ -61,7 +88,7 @@ type SettingsAction =
 const initialSettings: Settings = {
     inputLanguage: "",
     targetLanguage: "",
-    inputMode: InputMode.L5_BUTTON,  // Default to L5 back button
+    inputMode: InputMode.L4_BUTTON,  // Matches the backend default
     enabled: true,
     initialized: false,
     holdTimeTranslate: 1000, // Default to 1 second (1000ms)
@@ -70,11 +97,15 @@ const initialSettings: Settings = {
     rapidocrConfidence: 0.5, // Default RapidOCR confidence threshold (0.0-1.0)
     rapidocrBoxThresh: 0.5, // Default RapidOCR box detection threshold (0.0-1.0)
     rapidocrUnclipRatio: 1.6, // Default RapidOCR box expansion ratio (1.0-3.0)
-    rapidocrPersistentMode: false,
-    chromeScreenAiPersistentMode: false,
-    ct2PersistentMode: false,
+    ct2Model: "nllb",
     pauseGameOnOverlay: false, // Default to not pausing game
     quickToggleEnabled: false, // Default to disabled
+    pauseButton: 'none',
+    toggleLabelsButton: 'none',
+    pauseCustomBinding: null,
+    toggleCustomBinding: null,
+    retryButton: 'none',
+    retryCustomBinding: null,
     useFreeProviders: true, // Default to free providers (no API key needed) - deprecated
     ocrProvider: "chromescreenai", // Default to chromescreenai (Chrome Screen AI) provider
     translationProvider: "freegoogle", // Default to free Google Translate
@@ -84,22 +115,51 @@ const initialSettings: Settings = {
     debugMode: false, // Debug mode off by default
     fontScale: 1.0,
     minTextSize: 0,
+    borderStyle: 'round',
+    tabPlace: 'center',
+    showButtonHints: true,
+    labelOpacity: 100,
+    labelStyle: 'none',
+    liveLabelStyle: 'glass',
     groupingPower: 0.25,
-    translatedTextAlignment: 'center',
+    translatedTextAlignment: 'auto',
     translatedTextFontFamily: '',
-    translatedTextFontStyle: 'normal',
+    translatedTextFontStyle: 'auto',
     hideIdenticalTranslations: false,
     allowLabelGrowth: false,
+    shorterTranslations: false,
+    liveKeepTranslation: false,
     customRecognitionSettings: false,
     translationCacheEnabled: true,
+    customBinding: null,
+    translationMode: 'screenshot',
     incognito: false,
-    liveSubtitles: false,
     ntfyServerUrl: "",
     ntfyTopic: "",
     ntfyToken: "",
     ntfyWordLink: "shirabelookup://search?w={word}",
     dictionaryAutoUpdateDays: 7,
     overlayControllerNavigation: true,
+    hideKofi: false,
+    shortcutUses: SHORTCUT_LEARNED,
+};
+
+// Buttons the hints at the bottom of the screen show next to each action.
+export const buildControlKeys = (s: Settings): ControlKeys => {
+    if (!s.showButtonHints) return { toggle: [], retry: [], close: [], closeNeedsHold: false, hints: false };
+    const toggle = actionButtons(s.toggleLabelsButton, s.toggleCustomBinding);
+    const retry = actionButtons(s.retryButton, s.retryCustomBinding);
+    const quick = s.quickToggleEnabled ? quickToggleButton(s.inputMode) : null;
+    // A button bound to another action never reaches the quick toggle.
+    const quickWorks = quick !== null && ![...retry, ...actionButtons(s.pauseButton, null)].includes(quick);
+    return {
+        // The right half of the shortcut stands in for the Original button.
+        toggle: quickWorks ? [quick] : toggle,
+        retry,
+        close: shortcutButtons(s.inputMode, s.customBinding),
+        closeNeedsHold: s.holdTimeDismiss > 0,
+        hints: true,
+    };
 };
 
 // Create the reducer
@@ -115,6 +175,11 @@ function settingsReducer(state: Settings, action: SettingsAction): Settings {
             return state;
     }
 }
+
+// The menu, the settings page and the overlay each have a provider of their own, and a change in one has to reach the others.
+const providers = new Set<React.Dispatch<SettingsAction>>();
+// What the backend has, once it was loaded. A provider that comes later starts from here instead of applying every setting again.
+let known: Settings | null = null;
 
 // Create the context
 interface SettingsContextType {
@@ -135,7 +200,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                                                                       children,
                                                                       logic
                                                                   }) => {
-    const [settings, dispatch] = useReducer(settingsReducer, initialSettings);
+    const [settings, dispatch] = useReducer(settingsReducer, known ?? initialSettings);
 
     // Load all settings at once
     const loadAllSettings = async () => {
@@ -156,11 +221,15 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     rapidocrConfidence: serverSettings.rapidocr_confidence ?? 0.5, // RapidOCR confidence (0.0-1.0)
                     rapidocrBoxThresh: serverSettings.rapidocr_box_thresh ?? 0.5, // RapidOCR box threshold (0.0-1.0)
                     rapidocrUnclipRatio: serverSettings.rapidocr_unclip_ratio ?? 1.6, // RapidOCR unclip ratio (1.0-3.0)
-                    rapidocrPersistentMode: serverSettings.rapidocr_persistent_mode ?? false,
-                    chromeScreenAiPersistentMode: serverSettings.chromescreenai_persistent_mode ?? false,
-                    ct2PersistentMode: serverSettings.ct2_persistent_mode ?? false,
+                    ct2Model: serverSettings.ct2_model ?? "nllb",
                     pauseGameOnOverlay: serverSettings.pause_game_on_overlay || false, // Add default if not present
                     quickToggleEnabled: serverSettings.quick_toggle_enabled || false, // Add default if not present
+                    pauseButton: serverSettings.pause_button ?? 'none',
+                    toggleLabelsButton: serverSettings.toggle_labels_button ?? 'none',
+                    pauseCustomBinding: serverSettings.pause_custom_binding ?? null,
+                    toggleCustomBinding: serverSettings.toggle_custom_binding ?? null,
+                    retryButton: serverSettings.retry_button ?? 'none',
+                    retryCustomBinding: serverSettings.retry_custom_binding ?? null,
                     useFreeProviders: serverSettings.use_free_providers !== false, // Default to true (deprecated)
                     ocrProvider: serverSettings.ocr_provider || "chromescreenai", // OCR provider setting
                     translationProvider: serverSettings.translation_provider || "freegoogle", // Translation provider setting
@@ -170,37 +239,53 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     debugMode: serverSettings.debug_mode || false,
                     fontScale: serverSettings.font_scale ?? 1.0,
                     minTextSize: serverSettings.min_text_size ?? 0,
+                    borderStyle: serverSettings.border_style ?? 'round',
+                    tabPlace: serverSettings.tab_place ?? 'center',
+                    showButtonHints: serverSettings.show_button_hints ?? true,
+                    labelOpacity: Math.max(MIN_LABEL_OPACITY, serverSettings.label_opacity ?? 100),
+                    labelStyle: shotStyle(serverSettings.label_style),
+                    liveLabelStyle: liveStyle(serverSettings.live_label_style),
                     groupingPower: serverSettings.grouping_power ?? 0.25,
-                    translatedTextAlignment: serverSettings.translated_text_alignment ?? 'center',
+                    translatedTextAlignment: serverSettings.translated_text_alignment ?? 'auto',
                     translatedTextFontFamily: serverSettings.translated_text_font_family ?? '',
-                    translatedTextFontStyle: serverSettings.translated_text_font_style ?? 'normal',
+                    translatedTextFontStyle: serverSettings.translated_text_font_style ?? 'auto',
                     hideIdenticalTranslations: serverSettings.hide_identical_translations ?? false,
                     allowLabelGrowth: serverSettings.allow_label_growth ?? false,
+                    shorterTranslations: serverSettings.shorter_translations ?? false,
+                    liveKeepTranslation: serverSettings.live_keep_translation ?? false,
                     customRecognitionSettings: serverSettings.custom_recognition_settings ?? false,
                     translationCacheEnabled: serverSettings.translation_cache_enabled ?? true,
+                    customBinding: serverSettings.custom_binding ?? null,
+                    translationMode: serverSettings.translation_mode ?? 'screenshot',
                     incognito: serverSettings.incognito ?? false,
-                    liveSubtitles: serverSettings.live_subtitles ?? false,
                     ntfyServerUrl: serverSettings.ntfy_server_url || "",
                     ntfyTopic: serverSettings.ntfy_topic || "",
                     ntfyToken: serverSettings.ntfy_token || "",
                     ntfyWordLink: serverSettings.ntfy_word_link ?? "shirabelookup://search?w={word}",
                     dictionaryAutoUpdateDays: serverSettings.dictionary_auto_update_days ?? 7,
                     overlayControllerNavigation: serverSettings.overlay_controller_navigation ?? true,
+                    hideKofi: serverSettings.hide_kofi ?? false,
+                    shortcutUses: serverSettings.shortcut_uses ?? 0,
                 };
 
                 // Update settings in context
                 dispatch({ type: 'INITIALIZE_SETTINGS', settings: mappedSettings });
+                known = { ...initialSettings, ...mappedSettings, initialized: true };
 
                 // Update logic instance with settings
                 logic.setInputLanguage(serverSettings.input_language);
                 logic.setTargetLanguage(serverSettings.target_language);
                 logic.setInputMode(serverSettings.input_mode);
+                logic.setTranslationMode(serverSettings.translation_mode ?? 'screenshot');
                 logic.setEnabled(serverSettings.enabled);
                 logic.setHoldTimeTranslate(serverSettings.hold_time_translate);
                 logic.setHoldTimeDismiss(serverSettings.hold_time_dismiss);
                 logic.setConfidenceThreshold(serverSettings.confidence_threshold ?? 0.6); // Set in logic
                 logic.setPauseGameOnOverlay(serverSettings.pause_game_on_overlay || false); // Set pause on overlay setting
                 logic.setQuickToggleEnabled(serverSettings.quick_toggle_enabled || false); // Set quick toggle setting
+                logic.setPauseButton(serverSettings.pause_button ?? 'none');
+                logic.setToggleLabelsButton(serverSettings.toggle_labels_button ?? 'none');
+                logic.setRetryButton(serverSettings.retry_button ?? 'none');
                 logger.setEnabled(serverSettings.debug_mode || false); // Set debug mode for logger
 
                 // Set provider settings for upfront API key validation
@@ -211,15 +296,22 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
 
                 logic.setFontScale(serverSettings.font_scale ?? 1.0);
                 logic.setMinTextSize(serverSettings.min_text_size ?? 0);
+                logic.setLabelOpacity(serverSettings.label_opacity ?? 100);
+                logic.setLabelStyle('screenshot', shotStyle(serverSettings.label_style));
+                logic.setLabelStyle('live', liveStyle(serverSettings.live_label_style));
+                logic.setBorderStyle(serverSettings.border_style ?? 'round');
+                logic.setTabPlace(serverSettings.tab_place ?? 'center');
                 logic.setGroupingPower(serverSettings.grouping_power ?? 0.25);
-                logic.setTranslatedTextAlignment(serverSettings.translated_text_alignment ?? 'center');
+                logic.setTranslatedTextAlignment(serverSettings.translated_text_alignment ?? 'auto');
                 logic.setTranslatedTextFontFamily(serverSettings.translated_text_font_family ?? '');
-                logic.setTranslatedTextFontStyle(serverSettings.translated_text_font_style ?? 'normal');
+                logic.setTranslatedTextFontStyle(serverSettings.translated_text_font_style ?? 'auto');
                 logic.setHideIdenticalTranslations(serverSettings.hide_identical_translations ?? false);
                 logic.setAllowLabelGrowth(serverSettings.allow_label_growth ?? false);
+                logic.setShorterTranslations(serverSettings.shorter_translations ?? false);
+                logic.setLiveKeepTranslation(serverSettings.live_keep_translation ?? false);
                 logic.setOverlayControllerNavigation(serverSettings.overlay_controller_navigation ?? true);
                 setIncognito(serverSettings.incognito ?? false);
-                logic.setLiveSubtitles(serverSettings.live_subtitles ?? false);
+                logic.setLiveDebug(serverSettings.debug_mode || false);
 
                 logger.info('SettingsContext', 'All settings loaded successfully');
                 logger.logObject('SettingsContext', 'Settings', {
@@ -243,7 +335,8 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
     const updateSetting = async (key: keyof Settings, value: any, label?: string): Promise<boolean> => {
         try {
             // Update local state
-            dispatch({ type: 'UPDATE_SETTING', key, value });
+            providers.forEach(update => update({ type: 'UPDATE_SETTING', key, value }));
+            if (known) known = { ...known, [key]: value };
 
             // Map frontend setting key to backend setting key
             const backendKeyMap: Record<keyof Settings, string> = {
@@ -258,11 +351,15 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 rapidocrConfidence: 'rapidocr_confidence',
                 rapidocrBoxThresh: 'rapidocr_box_thresh',
                 rapidocrUnclipRatio: 'rapidocr_unclip_ratio',
-                rapidocrPersistentMode: 'rapidocr_persistent_mode',
-                chromeScreenAiPersistentMode: 'chromescreenai_persistent_mode',
-                ct2PersistentMode: 'ct2_persistent_mode',
+                ct2Model: 'ct2_model',
                 pauseGameOnOverlay: 'pause_game_on_overlay',
                 quickToggleEnabled: 'quick_toggle_enabled',
+                pauseButton: 'pause_button',
+                toggleLabelsButton: 'toggle_labels_button',
+                pauseCustomBinding: 'pause_custom_binding',
+                toggleCustomBinding: 'toggle_custom_binding',
+                retryButton: 'retry_button',
+                retryCustomBinding: 'retry_custom_binding',
                 useFreeProviders: 'use_free_providers',
                 ocrProvider: 'ocr_provider',
                 translationProvider: 'translation_provider',
@@ -272,22 +369,33 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 debugMode: 'debug_mode',
                 fontScale: 'font_scale',
                 minTextSize: 'min_text_size',
+                borderStyle: 'border_style',
+                tabPlace: 'tab_place',
+                showButtonHints: 'show_button_hints',
+                labelOpacity: 'label_opacity',
+                labelStyle: 'label_style',
+                liveLabelStyle: 'live_label_style',
                 groupingPower: 'grouping_power',
                 translatedTextAlignment: 'translated_text_alignment',
                 translatedTextFontFamily: 'translated_text_font_family',
                 translatedTextFontStyle: 'translated_text_font_style',
                 hideIdenticalTranslations: 'hide_identical_translations',
                 allowLabelGrowth: 'allow_label_growth',
+                shorterTranslations: 'shorter_translations',
+                liveKeepTranslation: 'live_keep_translation',
                 customRecognitionSettings: 'custom_recognition_settings',
                 translationCacheEnabled: 'translation_cache_enabled',
+                customBinding: 'custom_binding',
+                translationMode: 'translation_mode',
                 incognito: 'incognito',
-                liveSubtitles: 'live_subtitles',
                 ntfyServerUrl: 'ntfy_server_url',
                 ntfyTopic: 'ntfy_topic',
                 ntfyToken: 'ntfy_token',
                 ntfyWordLink: 'ntfy_word_link',
                 dictionaryAutoUpdateDays: 'dictionary_auto_update_days',
-                overlayControllerNavigation: 'overlay_controller_navigation'
+                overlayControllerNavigation: 'overlay_controller_navigation',
+                hideKofi: 'hide_kofi',
+                shortcutUses: 'shortcut_uses'
             };
 
             // Skip settings that don't need to be saved to backend
@@ -305,6 +413,9 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     break;
                 case 'inputMode':
                     logic.setInputMode(value);
+                    break;
+                case 'translationMode':
+                    logic.setTranslationMode(value);
                     break;
                 case 'enabled':
                     logic.setEnabled(value);
@@ -324,14 +435,39 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 case 'quickToggleEnabled':
                     logic.setQuickToggleEnabled(value);
                     break;
+                case 'pauseButton':
+                    logic.setPauseButton(value);
+                    break;
+                case 'toggleLabelsButton':
+                    logic.setToggleLabelsButton(value);
+                    break;
+                case 'retryButton':
+                    logic.setRetryButton(value);
+                    break;
                 case 'debugMode':
                     logger.setEnabled(value);
+                    logic.setLiveDebug(value);
                     break;
                 case 'fontScale':
                     logic.setFontScale(value);
                     break;
                 case 'minTextSize':
                     logic.setMinTextSize(value);
+                    break;
+                case 'labelOpacity':
+                    logic.setLabelOpacity(value);
+                    break;
+                case 'labelStyle':
+                    logic.setLabelStyle('screenshot', value);
+                    break;
+                case 'liveLabelStyle':
+                    logic.setLabelStyle('live', value);
+                    break;
+                case 'borderStyle':
+                    logic.setBorderStyle(value);
+                    break;
+                case 'tabPlace':
+                    logic.setTabPlace(value);
                     break;
                 case 'groupingPower':
                     logic.setGroupingPower(value);
@@ -351,14 +487,17 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 case 'allowLabelGrowth':
                     logic.setAllowLabelGrowth(value);
                     break;
+                case 'shorterTranslations':
+                    logic.setShorterTranslations(value);
+                    break;
+                case 'liveKeepTranslation':
+                    logic.setLiveKeepTranslation(value);
+                    break;
                 case 'overlayControllerNavigation':
                     logic.setOverlayControllerNavigation(value);
                     break;
                 case 'incognito':
                     setIncognito(value);
-                    break;
-                case 'liveSubtitles':
-                    logic.setLiveSubtitles(value);
                     break;
                 case 'ocrProvider':
                     logic.setOcrProvider(value);
@@ -393,8 +532,19 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
 
     // Initialize settings on mount
     useEffect(() => {
-        loadAllSettings();
+        providers.add(dispatch);
+        if (!known) loadAllSettings();
+        // There is room for one listener, so several providers still count a translation once.
+        logic.setOnShortcutUsed(() => {
+            if (known && known.shortcutUses < SHORTCUT_LEARNED) updateSetting('shortcutUses', known.shortcutUses + 1);
+        });
+        return () => { providers.delete(dispatch); };
     }, []);
+
+    useEffect(() => {
+        logic.setControlKeys(buildControlKeys(settings));
+    }, [settings.inputMode, settings.customBinding, settings.quickToggleEnabled, settings.holdTimeDismiss,
+        settings.toggleLabelsButton, settings.toggleCustomBinding, settings.retryButton, settings.retryCustomBinding, settings.pauseButton, settings.showButtonHints]);
 
     return (
         <SettingsContext.Provider value={{

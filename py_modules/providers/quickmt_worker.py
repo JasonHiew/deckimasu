@@ -44,7 +44,7 @@ def _is_cut_sentence(prev, line, text):
 def _is_new_entry(prev, line, text):
     if prev[-1] in "」』" and _LOG_LINE.match(line):
         return True
-    if _LIST_ENTRY.match(line):
+    if _LIST_ENTRY.match(line) or line.lstrip("▶►・●■ ") in _YES_NO:
         return True
     return (not _PUNCTUATION.search(text) and 2 <= len(line) <= _MENU_LINE_CHARS
             and len(prev) <= _MENU_LINE_CHARS and not prev.endswith(_GOES_ON)

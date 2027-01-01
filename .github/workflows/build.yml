@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: 'Version to release (e.g., v0.7.2). Leave empty for dev build only.'
+        description: 'Version to release (e.g., 1.2.0). Leave empty for dev build only.'
         required: false
         type: string
 
@@ -21,6 +21,16 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       is_release: ${{ steps.version.outputs.is_release }}
     steps:
+      - name: Check the release version
+        if: inputs.release_version != ''
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          if [[ ! "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release version must look like 1.0.0, got '$RELEASE_VERSION'"
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
@@ -48,7 +58,7 @@ jobs:
           chmod +x cli/decky
 
       # Python dependencies are not built here. This fork has the same
-      # requirements as Decky Translator 0.9.1, so package.json's remote_binary
+      # requirements as Decky Translator 1.0.0, so package.json's remote_binary
       # keeps pointing at upstream's public plugin-dependencies.tar.gz (with its
       # SHA256), which Decky Loader downloads when the plugin is installed. If
       # requirements.txt changes, restore the dependency build from upstream's

@@ -13,7 +13,7 @@ import threading
 import time
 from typing import List, Optional
 
-from .base import OCRProvider, ProviderType, TextRegion, read_worker_line
+from .base import OCRProvider, ProviderType, TextRegion, EngineHungError, read_worker_answer
 from . import python_runtime
 from .idle import IdleTimer
 
@@ -81,10 +81,12 @@ class RapidOCRProvider(OCRProvider):
         'vi': 'latin',
         'fi': 'latin',
         'hr': 'latin',
+        'bs': 'latin',
         'cs': 'latin',
         'hu': 'latin',
         'sv': 'latin',
         'da': 'latin',
+        'id': 'latin',
         'ru': 'eslav',
         'uk': 'eslav',
         'bg': 'eslav',
@@ -95,7 +97,7 @@ class RapidOCRProvider(OCRProvider):
     SUPPORTED_LANGUAGES = [
         'auto', 'en', 'zh-CN', 'zh-TW', 'ja', 'ko',
         'de', 'fr', 'es', 'it', 'pt', 'nl', 'no', 'pl', 'tr', 'ro', 'vi', 'fi',
-        'hr', 'cs', 'hu', 'sv', 'da',
+        'hr', 'bs', 'cs', 'hu', 'sv', 'da', 'id',
         'ru', 'uk', 'bg', 'el', 'th'
     ]
 
@@ -131,10 +133,9 @@ class RapidOCRProvider(OCRProvider):
         self._logged_python_path: Optional[str] = None
 
         self._persistent_mode = False
+        self._worker_outdated = False  # its settings were changed after it started
         self._worker_proc: Optional[subprocess.Popen] = None
         self._worker_lock = threading.Lock()
-        # One recognition at a time: they share the temp file and the worker
-        self._request_lock = threading.Lock()
         self._idle = IdleTimer(WORKER_IDLE_TIMEOUT, self.stop_worker, "RapidOCR worker")
 
         # Path to subprocess script
@@ -249,7 +250,7 @@ class RapidOCRProvider(OCRProvider):
             return
         self._min_confidence = value
         logger.debug(f"RapidOCRProvider min_confidence set to {value}")
-        self._restart_worker_if_running()
+        self._worker_outdated = True
 
     def set_box_thresh(self, box_thresh: float) -> None:
         """
@@ -265,7 +266,7 @@ class RapidOCRProvider(OCRProvider):
             return
         self._box_thresh = value
         logger.debug(f"RapidOCRProvider box_thresh set to {value}")
-        self._restart_worker_if_running()
+        self._worker_outdated = True
 
     def set_unclip_ratio(self, unclip_ratio: float) -> None:
         """
@@ -280,23 +281,22 @@ class RapidOCRProvider(OCRProvider):
             return
         self._unclip_ratio = value
         logger.debug(f"RapidOCRProvider unclip_ratio set to {value}")
-        self._restart_worker_if_running()
+        self._worker_outdated = True
 
     def set_persistent_mode(self, enabled: bool) -> None:
+        """Returns once the worker is loaded or gone, so it belongs in a thread."""
         enabled = bool(enabled)
-        if enabled == self._persistent_mode:
-            return
-        self._persistent_mode = enabled
-        logger.info(f"RapidOCR persistent mode: {enabled}")
+        if enabled != self._persistent_mode:
+            logger.info(f"RapidOCR persistent mode: {enabled}")
+            self._persistent_mode = enabled
+            if not enabled:
+                self.stop_worker()
+        # A worker that died, had no files yet or runs on old settings gets its next chance here.
         if enabled:
-            # Warm up off the caller's thread so the first translate is fast.
-            threading.Thread(target=self._warmup_worker, daemon=True).start()
-        else:
-            self.stop_worker()
-
-    def _warmup_worker(self) -> None:
-        if self._persistent_mode:
-            self.start_worker()
+            try:
+                self.start_worker()
+            except EngineHungError as e:
+                logger.error(f"{e} while loading")
 
     def get_init_error(self) -> Optional[str]:
         """Return any initialization error message."""
@@ -395,7 +395,10 @@ class RapidOCRProvider(OCRProvider):
             if not self._persistent_mode:
                 return False
             if self._worker_proc is not None and self._worker_proc.poll() is None:
-                return True
+                if not self._worker_outdated:
+                    return True
+                self._kill_worker_unlocked()
+            self._worker_outdated = False
 
             if not self._check_availability() or not self._python_path:
                 logger.warning("Cannot start RapidOCR worker: provider not available")
@@ -432,7 +435,7 @@ class RapidOCRProvider(OCRProvider):
             try:
                 self._worker_proc.stdin.write((json.dumps(init_msg) + "\n").encode())
                 self._worker_proc.stdin.flush()
-                ready_line = read_worker_line(self._worker_proc.stdout, OCR_TIMEOUT_SECONDS)
+                ready_line = read_worker_answer(self._worker_proc, "RapidOCR")
                 if not ready_line:
                     logger.error("RapidOCR worker died before ready response")
                     self._kill_worker_unlocked()
@@ -442,6 +445,9 @@ class RapidOCRProvider(OCRProvider):
                     logger.error(f"RapidOCR worker init error: {ready['error']}")
                     self._kill_worker_unlocked()
                     return False
+            except EngineHungError:
+                self._kill_worker_unlocked()
+                raise
             except Exception as e:
                 logger.error(f"RapidOCR worker init failed: {e}")
                 self._kill_worker_unlocked()
@@ -494,36 +500,18 @@ class RapidOCRProvider(OCRProvider):
                 pass
         logger.debug("RapidOCR worker stopped")
 
-    def _restart_worker_if_running(self) -> None:
-        if not self._persistent_mode:
-            return
-        if not self._is_worker_alive():
-            return
-        logger.debug("RapidOCR settings changed, restarting worker")
-        self.stop_worker()
-        threading.Thread(target=self._warmup_worker, daemon=True).start()
-
     async def recognize(self, image_data: bytes, language: str = "auto") -> List[TextRegion]:
-        # Takes from a fraction of a second to many seconds. On the event loop it
-        # would hold up every other call, button polling included.
-        return await asyncio.to_thread(self._recognize_sync, image_data, language)
-
-    def _recognize_sync(self, image_data: bytes, language: str) -> List[TextRegion]:
-        with self._request_lock:
-            return self._recognize_locked(image_data, language)
-
-    def _recognize_locked(self, image_data: bytes, language: str) -> List[TextRegion]:
         if not self._check_availability():
             logger.error("RapidOCR is not available")
             return []
 
         if self._persistent_mode:
-            result = self._recognize_via_worker(image_data, language)
+            result = await asyncio.to_thread(self._recognize_via_worker, image_data, language)
             if result is not None:
                 return result
             logger.warning("RapidOCR worker unavailable, falling back to oneshot")
 
-        return self._recognize_oneshot(image_data, language)
+        return await asyncio.to_thread(self._recognize_oneshot, image_data, language)
 
     def _recognize_via_worker(self, image_data: bytes, language: str) -> Optional[List[TextRegion]]:
         if not self._is_worker_alive():
@@ -531,12 +519,9 @@ class RapidOCRProvider(OCRProvider):
                 return None
         self._idle.touch()
 
-        temp_path = os.path.join(
-            tempfile.gettempdir(),
-            f"rapidocr_input_{os.getpid()}.png"
-        )
+        fd, temp_path = tempfile.mkstemp(prefix="rapidocr_input_", suffix=".png")
         try:
-            with open(temp_path, 'wb') as f:
+            with os.fdopen(fd, 'wb') as f:
                 f.write(image_data)
 
             lang_family = self.LANGUAGE_MAP.get(language, 'ch')
@@ -554,7 +539,10 @@ class RapidOCRProvider(OCRProvider):
                 try:
                     self._worker_proc.stdin.write((json.dumps(request) + "\n").encode())
                     self._worker_proc.stdin.flush()
-                    response_line = read_worker_line(self._worker_proc.stdout, OCR_TIMEOUT_SECONDS)
+                    response_line = read_worker_answer(self._worker_proc, "RapidOCR")
+                except EngineHungError:
+                    self._kill_worker_unlocked()
+                    raise
                 except Exception as e:
                     logger.error(f"RapidOCR worker I/O error: {e}")
                     self._kill_worker_unlocked()
@@ -584,6 +572,8 @@ class RapidOCRProvider(OCRProvider):
                     rect=region["rect"],
                     confidence=region["confidence"],
                     is_dialog=region.get("is_dialog", False),
+                    angle=region.get("angle"),
+                    upright_height=region.get("upright_height"),
                 ))
             logger.debug(f"RapidOCR (worker): {len(text_regions)} regions in {elapsed:.2f}s")
             return text_regions
@@ -601,11 +591,8 @@ class RapidOCRProvider(OCRProvider):
             logger.debug("RapidOCR: Starting oneshot subprocess OCR...")
 
             # Save image to temp file
-            temp_image_path = os.path.join(
-                tempfile.gettempdir(),
-                f"rapidocr_input_{os.getpid()}.png"
-            )
-            with open(temp_image_path, 'wb') as f:
+            fd, temp_image_path = tempfile.mkstemp(prefix="rapidocr_input_", suffix=".png")
+            with os.fdopen(fd, 'wb') as f:
                 f.write(image_data)
 
             # Build environment with py_modules as ONLY Python path
@@ -682,6 +669,8 @@ class RapidOCRProvider(OCRProvider):
                     rect=region["rect"],
                     confidence=region["confidence"],
                     is_dialog=region.get("is_dialog", False),
+                    angle=region.get("angle"),
+                    upright_height=region.get("upright_height"),
                 ))
 
             logger.debug(f"RapidOCR: Found {len(text_regions)} text regions in {elapsed:.2f}s")
@@ -689,7 +678,7 @@ class RapidOCRProvider(OCRProvider):
 
         except subprocess.TimeoutExpired:
             logger.error(f"RapidOCR: Subprocess timed out after {OCR_TIMEOUT_SECONDS}s")
-            return []
+            raise EngineHungError("RapidOCR")
         except Exception as e:
             logger.error(f"RapidOCR OCR error: {e}", exc_info=True)
             return []
