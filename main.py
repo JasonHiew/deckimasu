@@ -2272,7 +2272,7 @@ class Plugin:
                 self._pause_game_on_overlay = value
             elif key == "quick_toggle_enabled":
                 self._quick_toggle_enabled = value
-            elif key in ("font_scale", "min_text_size", "overlay_controller_navigation"):
+            elif key in ("font_scale", "min_text_size", "live_source_text", "overlay_controller_navigation"):
                 pass  # frontend-only, just persist to settings file
             elif key in ("border_style", "tab_place"):
                 pass  # frontend-only, just persist to settings file
@@ -2462,6 +2462,7 @@ class Plugin:
                 "translation_cache_enabled": self._translation_cache_enabled,
                 "custom_binding": self._settings.get_setting("custom_binding", None),
                 "min_text_size": self._settings.get_setting("min_text_size", 0),
+                "live_source_text": self._settings.get_setting("live_source_text", "paused"),
                 "incognito": self._incognito,
                 "ntfy_server_url": self._settings.get_setting("ntfy_server_url", ""),
                 "ntfy_topic": self._settings.get_setting("ntfy_topic", ""),

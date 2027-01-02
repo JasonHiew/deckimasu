@@ -4,6 +4,7 @@ import { call } from '@decky/api';
 import { GameTranslatorLogic } from './Translator';
 import { InputMode, CustomBinding, actionButtons, shortcutButtons, quickToggleButton } from './Input';
 import type { BorderStyle, ControlKeys, TabPlace } from './StatusTab';
+import type { LiveSourceText } from './Overlay';
 import { MIN_LABEL_OPACITY } from './LabelLook';
 import type { LabelStyle } from './LabelLook';
 import type { FontStyleOption } from './fonts';
@@ -46,6 +47,7 @@ export interface Settings {
     debugMode: boolean; // Debug mode for verbose console logging
     fontScale: number; // Overlay font scale multiplier for external monitors
     minTextSize: number; // Smallest overlay text in pixels of a 1280x800 screen; 0 matches the game's text
+    liveSourceText: LiveSourceText; // When Live mode shows the text in the game's language
     borderStyle: BorderStyle; // Line around the screen in the colour of the current state, in both modes
     tabPlace: TabPlace; // Where the status tab stands on the top edge while no text is in its way
     showButtonHints: boolean; // List the buttons that work at the moment at the bottom of the screen
@@ -115,6 +117,7 @@ const initialSettings: Settings = {
     debugMode: false, // Debug mode off by default
     fontScale: 1.0,
     minTextSize: 0,
+    liveSourceText: 'paused',
     borderStyle: 'round',
     tabPlace: 'center',
     showButtonHints: true,
@@ -146,7 +149,7 @@ const initialSettings: Settings = {
 
 // Buttons the hints at the bottom of the screen show next to each action.
 export const buildControlKeys = (s: Settings): ControlKeys => {
-    if (!s.showButtonHints) return { toggle: [], retry: [], close: [], closeNeedsHold: false, hints: false };
+    if (!s.showButtonHints) return { toggle: [], retry: [], pause: [], close: [], closeNeedsHold: false, hints: false };
     const toggle = actionButtons(s.toggleLabelsButton, s.toggleCustomBinding);
     const retry = actionButtons(s.retryButton, s.retryCustomBinding);
     const quick = s.quickToggleEnabled ? quickToggleButton(s.inputMode) : null;
@@ -156,6 +159,7 @@ export const buildControlKeys = (s: Settings): ControlKeys => {
         // The right half of the shortcut stands in for the Original button.
         toggle: quickWorks ? [quick] : toggle,
         retry,
+        pause: actionButtons(s.pauseButton, s.pauseCustomBinding),
         close: shortcutButtons(s.inputMode, s.customBinding),
         closeNeedsHold: s.holdTimeDismiss > 0,
         hints: true,
@@ -239,6 +243,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     debugMode: serverSettings.debug_mode || false,
                     fontScale: serverSettings.font_scale ?? 1.0,
                     minTextSize: serverSettings.min_text_size ?? 0,
+                    liveSourceText: serverSettings.live_source_text ?? 'paused',
                     borderStyle: serverSettings.border_style ?? 'round',
                     tabPlace: serverSettings.tab_place ?? 'center',
                     showButtonHints: serverSettings.show_button_hints ?? true,
@@ -296,6 +301,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
 
                 logic.setFontScale(serverSettings.font_scale ?? 1.0);
                 logic.setMinTextSize(serverSettings.min_text_size ?? 0);
+                logic.setLiveSourceText(serverSettings.live_source_text ?? 'paused');
                 logic.setLabelOpacity(serverSettings.label_opacity ?? 100);
                 logic.setLabelStyle('screenshot', shotStyle(serverSettings.label_style));
                 logic.setLabelStyle('live', liveStyle(serverSettings.live_label_style));
@@ -369,6 +375,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 debugMode: 'debug_mode',
                 fontScale: 'font_scale',
                 minTextSize: 'min_text_size',
+                liveSourceText: 'live_source_text',
                 borderStyle: 'border_style',
                 tabPlace: 'tab_place',
                 showButtonHints: 'show_button_hints',
@@ -450,6 +457,9 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     break;
                 case 'fontScale':
                     logic.setFontScale(value);
+                    break;
+                case 'liveSourceText':
+                    logic.setLiveSourceText(value);
                     break;
                 case 'minTextSize':
                     logic.setMinTextSize(value);
@@ -544,7 +554,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
     useEffect(() => {
         logic.setControlKeys(buildControlKeys(settings));
     }, [settings.inputMode, settings.customBinding, settings.quickToggleEnabled, settings.holdTimeDismiss,
-        settings.toggleLabelsButton, settings.toggleCustomBinding, settings.retryButton, settings.retryCustomBinding, settings.pauseButton, settings.showButtonHints]);
+        settings.toggleLabelsButton, settings.toggleCustomBinding, settings.retryButton, settings.retryCustomBinding, settings.pauseButton, settings.pauseCustomBinding, settings.showButtonHints]);
 
     return (
         <SettingsContext.Provider value={{

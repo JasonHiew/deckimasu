@@ -7,6 +7,7 @@ import { TextTranslator } from "./TextTranslator";
 import type { TranslatedRegion } from "./TextTranslator";
 import { Input, InputMode, ActionType, ProgressInfo, inputModeButtons, quickToggleButton } from "./Input";
 import { ImageState, shorterKey } from "./Overlay";
+import type { LiveSourceText } from "./Overlay";
 import { RECOGNIZING, TRANSLATING } from "./StatusTab";
 import type { BorderStyle, ControlKeys, TabPlace } from "./StatusTab";
 import {
@@ -868,7 +869,13 @@ export class GameTranslatorLogic {
             return;
         }
         // A tick that was already in flight when selection started must not move the labels under the highlight.
-        if (this.selectionModeActive) return;
+        // It only brings the translations that were still missing.
+        if (this.selectionModeActive) {
+            const shown = this.imageState.getRegions();
+            const arrived = (r: TranslatedRegion) => r.pending ? regions.find(n => n.liveId === r.liveId && n.text === r.text && !n.pending && !n.lost) : undefined;
+            if (shown.some(arrived)) this.imageState.setRegions(shown.map(r => arrived(r) ?? r));
+            return;
+        }
         this.imageState.showTranslatedImage("", regions, true, frameDims);
         this.countLiveShortcut(regions);
         // A placeholder that went up after this read's capture marks text the read has not seen.
@@ -1600,6 +1607,10 @@ export class GameTranslatorLogic {
 
     setFontScale = (scale: number): void => {
         this.imageState.setFontScale(scale);
+    }
+
+    setLiveSourceText = (when: LiveSourceText): void => {
+        this.imageState.setLiveSourceText(when);
     }
 
     setMinTextSize = (size: number): void => {

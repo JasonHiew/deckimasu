@@ -122,7 +122,10 @@ class ShotReader {
     }
 }
 
-const NO_KEYS: ControlKeys = { toggle: [], retry: [], close: [], closeNeedsHold: false, hints: false };
+const NO_KEYS: ControlKeys = { toggle: [], retry: [], pause: [], close: [], closeNeedsHold: false, hints: false };
+
+// When Live mode shows the text in the game's language: while the game is paused to look words up, all the time, or only with R1.
+export type LiveSourceText = 'paused' | 'always' | 'off';
 
 // holding: Live already loads, but the button that starts it is still held.
 export type LiveStatus = 'holding' | 'starting' | 'on';
@@ -168,6 +171,7 @@ export class ImageState {
     private userHidden: boolean = false;
     private gameFrozen: boolean | null = false;
     private minTextSize = 0;
+    private liveSourceText: LiveSourceText = 'paused';
     private controllerNavigation = true;
     private lookupOpen = false;
     // Controller navigation events, relayed from Input while the overlay is shown
@@ -339,6 +343,15 @@ export class ImageState {
     setShorterTexts(texts: ShorterTexts): void {
         this.shorterTexts = texts;
         this.notifyListeners();
+    }
+
+    setLiveSourceText(when: LiveSourceText): void {
+        this.liveSourceText = when;
+        this.notifyListeners();
+    }
+
+    getLiveSourceText(): LiveSourceText {
+        return this.liveSourceText;
     }
 
     setMinTextSize(size: number): void {
@@ -778,6 +791,7 @@ export const TranslatedTextOverlay: VFC<{
     gameFrozen: boolean | null,
     controlKeys: ControlKeys,
     minTextSize?: number,
+    liveSourceText?: LiveSourceText,
     onSendRegion?: (text: string) => void,
     onSendWord?: (word: string) => void,
     // Where the controller's buttons come from, and what the picked box can do with them.
@@ -798,7 +812,7 @@ export const TranslatedTextOverlay: VFC<{
     previewScreen?: { width: number; height: number },
     // How much the example is shrunk on its page, so sizes measured there are divided by it.
     previewScale?: number
-}> = ({ visible, imageData, regions, coming, loading, processingStep, processingIsError, processingCountdownMs, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, labelLanguage, labelOpacity, labelStyle, liveBackdrop, borderStyle, tabPlace, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, liveHint, userHidden, gameFrozen, controlKeys, minTextSize = 0, onSendRegion, onSendWord, navSource, onEnterSelection, shorterTexts, onTooLong, subscribeSelectionMode, unsubscribeSelectionMode, onExitSelection, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld, preview, previewScreen, previewScale = 1 }) => {
+}> = ({ visible, imageData, regions, coming, loading, processingStep, processingIsError, processingCountdownMs, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, labelLanguage, labelOpacity, labelStyle, liveBackdrop, borderStyle, tabPlace, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, liveHint, userHidden, gameFrozen, controlKeys, minTextSize = 0, liveSourceText = 'paused', onSendRegion, onSendWord, navSource, onEnterSelection, shorterTexts, onTooLong, subscribeSelectionMode, unsubscribeSelectionMode, onExitSelection, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld, preview, previewScreen, previewScale = 1 }) => {
     const incognito = useIncognito();
     // Composition layer is handled by CompositionRequest below -- only mounted when visible
 
@@ -830,6 +844,8 @@ export const TranslatedTextOverlay: VFC<{
 
     // Whether boxes show the original recognized text instead of the translation
     const [showOriginalText, setShowOriginalText] = useState(false);
+    // The same in Live mode, where R1 works while the game is paused and the setting says what is shown before it
+    const [liveSwitched, setLiveSwitched] = useState(false);
 
     // Dictionary popup for the tapped box; key forces a fresh popup per tap.
     // entered: the game was stopped for it in Live mode, and goes on after it
@@ -853,32 +869,39 @@ export const TranslatedTextOverlay: VFC<{
     const [, setFontEpoch] = useState(0);
 
     // The text in the game's language, where it was asked for and where there is no translation
-    const sourceView = showOriginalText && (!liveMode || selectionActive);
+    const sourceView = liveMode
+        ? (liveSourceText === 'always' || (liveSourceText === 'paused' && selectionActive)) !== (liveSwitched && selectionActive)
+        : showOriginalText;
+    const switchLanguage = () => liveMode ? setLiveSwitched(v => !v) : setShowOriginalText(v => !v);
     const isDrawn = (r: TranslatedRegion): boolean => !r.lost && !r.silent && !r.pending;
-    const showsSource = (r: TranslatedRegion): boolean => isDrawn(r) && (sourceView || (!!r.failed && !liveMode));
+    // Also while the translations are still on their way
+    const canSwitch = translationsVisible && regions.some(r => isDrawn(r) || (liveMode && !!r.pending && !r.lost));
+    // In Live mode it needs no translation, so it does not wait for one
+    const showsSource = (r: TranslatedRegion): boolean => (isDrawn(r) && (sourceView || (!!r.failed && !liveMode)))
+        || (liveMode && sourceView && !!r.pending && !r.lost && !r.silent);
     const unit = screenUnit(screenWidth, screenHeight);
 
     // Boxes the D-pad can go to, and where each direction leads
-    const stops = useMemo(() => regions.map((_, i) => i).filter(i => isDrawn(regions[i])), [regions]);
+    const stops = useMemo(() => regions.map((_, i) => i).filter(i => isDrawn(regions[i]) || showsSource(regions[i])), [regions, sourceView]);
     const links = useMemo(() => linkBoxes(stops.map(i => regions[i].rect)), [stops]);
     const firstIndex = (): number | null => (stops.length ? stops[firstBox(stops.map(i => regions[i].rect))] : null);
     const navigates = navSource?.isControllerNavigationEnabled() ?? false;
     const pickedIndex = lookup?.index ?? selectedIndex;
 
-    const openLookup = (index: number, offset: number, clientX: number, viaController: boolean) => {
+    const openLookup = (index: number, offset: number, clientX: number, viaController: boolean, resumes = false) => {
         const region = regions[index];
-        if (!region || region.pending) return;
+        if (!region || (region.pending && !showsSource(region))) return;
         // The game would go on under the popup, and take its label away
         const entered = liveMode && !selectionActive && (onEnterSelection?.() ?? false);
         if (liveMode && !selectionActive && !entered) return;
         // Put the popup on the half of the screen away from the box
         const side = clientX < getPage().innerWidth / 2 ? 'right' : 'left';
         lookupCounter.current += 1;
-        setLookup({ index, text: region.text, offset, side, key: lookupCounter.current, viaController, entered });
+        setLookup({ index, text: region.text, offset, side, key: lookupCounter.current, viaController, entered: entered || resumes });
     };
-    const openFromController = (index: number) => {
+    const openFromController = (index: number, resumes = false) => {
         const at = labelRefs.current[index]?.getBoundingClientRect();
-        openLookup(index, firstJapaneseOffset(regions[index].text), at ? (at.left + at.right) / 2 : 0, true);
+        openLookup(index, firstJapaneseOffset(regions[index].text), at ? (at.left + at.right) / 2 : 0, true, resumes);
     };
     const closeLookup = () => {
         if (lookup?.entered) onExitSelection?.();
@@ -923,11 +946,9 @@ export const TranslatedTextOverlay: VFC<{
             if (selectionActive) onExitSelection?.();
             return;
         }
+        if (button === 'r1' && canSwitch) switchLanguage();
         if (!translationsVisible || stops.length === 0) return;
         switch (button) {
-            case 'r1':
-                setShowOriginalText(v => !v);
-                break;
             case 'up':
             case 'down':
             case 'left':
@@ -958,6 +979,7 @@ export const TranslatedTextOverlay: VFC<{
         if (!subscribeSelectionMode || !unsubscribeSelectionMode) return;
         const cb = (active: boolean) => {
             setSelectionActive(active);
+            setLiveSwitched(false);
             if (!active) {
                 setLookup(null);
                 setSelectedIndex(null);
@@ -967,9 +989,14 @@ export const TranslatedTextOverlay: VFC<{
         return () => unsubscribeSelectionMode(cb);
     }, [subscribeSelectionMode, unsubscribeSelectionMode]);
 
-    // Picking words starts at the box in the middle of the screen
+    // Picking words starts at the box in the middle of the screen. The only one in Live mode is opened
+    // right away, and closing the dictionary lets the game go on
     useEffect(() => {
         if (!selectionActive || lookup) return;
+        if (liveMode && stops.length === 1) {
+            openFromController(stops[0], true);
+            return;
+        }
         const { vw, vh } = getViewport();
         let best: number | null = null, least = Infinity;
         for (const i of stops) {
@@ -1275,7 +1302,7 @@ export const TranslatedTextOverlay: VFC<{
             else if (navigates) list.push({ verb: 'Choose', keys: ['D-pad'], onTap: () => setSelectedIndex(firstIndex()) });
         }
         if (!selectionActive) list.push({ verb: translationsVisible ? 'Hide' : 'Show', keys: toggleKeys(key('L1')), isToggle: true, onTap: toggleLabels });
-        if (translationsVisible && stops.length > 0) list.push({ verb: showOriginalText ? 'Translation' : 'Original', keys: key('R1'), onTap: () => setShowOriginalText(v => !v) });
+        if (canSwitch) list.push({ verb: sourceView ? 'Translation' : 'Original', keys: key('R1'), onTap: switchLanguage });
         if (selectionActive) list.push({ verb: 'Back', keys: key('B'), onTap: () => onExitSelection?.() });
         return list;
     })();
@@ -1889,6 +1916,7 @@ export const ImageOverlay: VFC<{
     const [userHidden, setUserHidden] = useState<boolean>(false);
     const [gameFrozen, setGameFrozen] = useState<boolean | null>(false);
     const [minTextSize, setMinTextSize] = useState<number>(0);
+    const [liveSourceText, setLiveSourceText] = useState<LiveSourceText>('paused');
     const [controlKeys, setControlKeys] = useState<ControlKeys>(NO_KEYS);
     const [processingCountdownMs, setProcessingCountdownMs] = useState<number>(0);
 
@@ -1945,6 +1973,7 @@ export const ImageOverlay: VFC<{
             setLiveStatus(currentLiveStatus);
             setUserHidden(currentUserHidden);
             setMinTextSize(state.getMinTextSize());
+            setLiveSourceText(state.getLiveSourceText());
             setControlKeys(currentControlKeys);
             setProcessingCountdownMs(currentProcessingCountdownMs);
             setLiveHint(currentLiveHint);
@@ -1995,6 +2024,7 @@ export const ImageOverlay: VFC<{
             gameFrozen={gameFrozen}
             controlKeys={controlKeys}
             minTextSize={minTextSize}
+            liveSourceText={liveSourceText}
             onSendRegion={onSendRegion}
             onSendWord={onSendWord}
             navSource={state}

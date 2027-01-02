@@ -200,8 +200,11 @@ export const OriginalText: VFC<{
     // before the browser paints. The fits are for one layout only: once anything that
     // changes the labels changes, they are drawn in their own place again
     const [fontsLoaded, setFontsLoaded] = useState(0);
+    // Live mode sends its labels again with every look at the screen, mostly the same ones
+    const drawn = indexes.map(i => [i, regions[i].text, ...Object.values(regions[i].rect), regions[i].alignment]).join('\u0000');
+    const places = regions.map(r => Object.values(r.rect)).join();
     const layoutKey = useMemo(() => ({}), [
-        regions, shown.join(), furigana, fontScale, minTextSize, alignment, fontFamily,
+        drawn, places, shown.join(), furigana, fontScale, minTextSize, alignment, fontFamily,
         fontStyle.fontStyle, fontStyle.fontWeight, widthFactor, heightFactor, width, height, unit, fontsLoaded,
     ]);
     const [labelFits, setLabelFits] = useState<{ key: object; fits: LabelFit[] } | null>(null);

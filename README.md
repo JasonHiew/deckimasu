@@ -78,7 +78,7 @@ On install Decky downloads the plugin's dependencies, the same ones Decky Transl
 ## Using it
 
 1. Open the plugin, choose **Screenshot** or **Live**, and press **Translate** or **Start Live**. Or hold **L4** in the game, and hold it again to close. All settings are behind the gear button; the button to hold is on the Buttons page.
-2. Tap a text box on the overlay, or pick it with the D-pad and press A, to open it in the dictionary. In Live the game keeps the controller: set a **Pick words** button on the Buttons page, which freezes the game so the D-pad can pick.
+2. Tap a text box on the overlay, or pick it with the D-pad and press A, to open it in the dictionary. In Live the game keeps the controller: give **Pause and look up** a button in the menu (Pick words on the Buttons page). It pauses the game and shows the original text with furigana, the D-pad and A open the dictionary, and B plays on. Under **Look → Live → Original text** the original can also be shown all the time.
 3. In the dictionary, tap any character to look up the longest word starting there.
 
 ## Dictionary

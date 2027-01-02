@@ -70,7 +70,7 @@ export const ButtonsPage: VFC = () => {
                 )}
                 <KeyRow
                     label="Pick words"
-                    hint={stray('pause', 'Freezes the game, the d-pad moves over the text')}
+                    hint={stray('pause', 'Pauses the game to look words up, in Live mode too. Press again to play on')}
                     names={actionButtons(settings.pauseButton, settings.pauseCustomBinding)}
                     onActivate={() => askSlot('pause')}
                     onClear={() => clearSlot('pause')}
