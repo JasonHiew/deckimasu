@@ -98,6 +98,7 @@ from providers.translation_cache import TranslationCache, SessionCache, PROVIDER
 from providers.translation_postprocess import split_units, assemble, asked_text, finalize, marked_text, marked_words, settle, usable_shorter
 from providers.ocr_text_filter import worth_translating, off_script
 from providers.ntfy_provider import NtfyProvider
+from providers.wrapped_lines import on_one_line
 from providers.bookmarks import BookmarkStore
 from providers.dictionary.manager import DictionaryManager, ATTRIBUTION as DICTIONARY_ATTRIBUTION
 
@@ -3918,7 +3919,8 @@ class Plugin:
                 topic=self._settings.get_setting("ntfy_topic", ""),
                 token=self._settings.get_setting("ntfy_token", ""),
             )
-            await asyncio.to_thread(provider.send, text, click_url)
+            # A phone shortcut or dictionary app may take only the first line of a text that came from several rows
+            await asyncio.to_thread(provider.send, on_one_line(text), click_url)
             return {"success": True}
         except NetworkError as e:
             logger.error(f"Network error sending ntfy notification: {e}")

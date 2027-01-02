@@ -44,6 +44,8 @@ Each action on the Buttons page can be set to a single press, a double press, a 
 
 A single press waits about 0.3 seconds only if its button also has a double or triple press. **Pause and look up** (Pick words on the Buttons page) and **Switch language** have no button until you choose one.
 
+The button for **Pause and look up** also closes everything again: pressed the same way in the dictionary or over the text boxes, it goes straight back to the game. B goes back one step at a time. If you choose a button that the dictionary uses too, such as R1, it only closes it there.
+
 In Live mode the Japanese appears when you pause. To see it all the time, or only with Switch language, change **Look → Live → Original text**.
 
 Controller navigation can be turned off under Buttons → Controller navigation (useful if the game reacts to the buttons). The sticks work like the D-pad and repeat while held.
