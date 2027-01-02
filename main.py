@@ -2359,7 +2359,8 @@ class Plugin:
                 self._source_custom_binding = value
                 if self._custom_monitor:
                     self._custom_monitor.set_bindings(self._build_custom_bindings())
-            elif key in ("pause_button", "toggle_labels_button", "retry_button", "source_button"):
+            elif key in ("pause_button", "toggle_labels_button", "retry_button", "source_button",
+                         "translate_press", "toggle_press", "pause_press", "source_press", "retry_press"):
                 pass  # matched on the frontend; just needs to persist
             elif key == "translation_mode":
                 self._translation_mode = value
@@ -2448,6 +2449,11 @@ class Plugin:
                 "retry_custom_binding": self._settings.get_setting("retry_custom_binding", None),
                 "source_button": self._settings.get_setting("source_button", "none"),
                 "source_custom_binding": self._settings.get_setting("source_custom_binding", None),
+                "translate_press": self._settings.get_setting("translate_press", "hold"),
+                "toggle_press": self._settings.get_setting("toggle_press", "press"),
+                "pause_press": self._settings.get_setting("pause_press", "press"),
+                "source_press": self._settings.get_setting("source_press", "press"),
+                "retry_press": self._settings.get_setting("retry_press", "press"),
                 "translation_mode": self._settings.get_setting("translation_mode", "screenshot"),
                 "debug_mode": self._settings.get_setting("debug_mode", False),
                 "font_scale": self._settings.get_setting("font_scale", 1.0),

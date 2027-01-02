@@ -2,7 +2,8 @@
 import React, { createContext, useContext, useEffect, useReducer } from 'react';
 import { call } from '@decky/api';
 import { GameTranslatorLogic } from './Translator';
-import { InputMode, CustomBinding, actionButtons, shortcutButtons, quickToggleButton } from './Input';
+import { InputMode, CustomBinding, actionButtons, buttonKey, mainTokens, shortcutButtons, slotTokens, quickToggleButton } from './Input';
+import type { ActionId, ButtonAction, Press } from './ButtonPresses';
 import type { BorderStyle, ControlKeys, TabPlace } from './StatusTab';
 import type { LiveSourceText } from './Overlay';
 import { MIN_LABEL_OPACITY } from './LabelLook';
@@ -40,6 +41,12 @@ export interface Settings {
     retryCustomBinding: CustomBinding | null;
     sourceButton: string; // Button to switch between the original text and the translation ("none" leaves it to R1, a hidraw name, or "CUSTOM_SOURCE")
     sourceCustomBinding: CustomBinding | null;
+    // How the button of each action is pressed
+    translatePress: Press;
+    togglePress: Press;
+    pausePress: Press;
+    sourcePress: Press;
+    retryPress: Press;
     useFreeProviders: boolean; // Use free providers (OCR.space + free Google Translate) - deprecated, use ocrProvider
     ocrProvider: 'rapidocr' | 'ocrspace' | 'googlecloud' | 'gemini_vision' | 'chromescreenai'; // OCR provider
     translationProvider: 'freegoogle' | 'googlecloud' | 'ct2' | 'quickmt'; // Translation provider
@@ -112,6 +119,11 @@ const initialSettings: Settings = {
     retryCustomBinding: null,
     sourceButton: 'none',
     sourceCustomBinding: null,
+    translatePress: 'hold',
+    togglePress: 'press',
+    pausePress: 'press',
+    sourcePress: 'press',
+    retryPress: 'press',
     useFreeProviders: true, // Default to free providers (no API key needed) - deprecated
     ocrProvider: "chromescreenai", // Default to chromescreenai (Chrome Screen AI) provider
     translationProvider: "freegoogle", // Default to free Google Translate
@@ -151,9 +163,31 @@ const initialSettings: Settings = {
     shortcutUses: SHORTCUT_LEARNED,
 };
 
+// The actions on each button. Only a single button or key can have more than one.
+export const buildButtonActions = (s: Settings): ButtonAction[] => {
+    const own: [ActionId, string, CustomBinding | null, Press][] = [
+        ['toggle', s.toggleLabelsButton, s.toggleCustomBinding, s.togglePress],
+        ['pause', s.pauseButton, s.pauseCustomBinding, s.pausePress],
+        ['source', s.sourceButton, s.sourceCustomBinding, s.sourcePress],
+        ['retry', s.retryButton, s.retryCustomBinding, s.retryPress],
+    ];
+    const main = mainTokens(s.inputMode, s.customBinding);
+    const translate: ButtonAction = {
+        id: 'translate', token: s.inputMode === InputMode.CUSTOM ? 'CUSTOM_SHORTCUT' : main[0], key: buttonKey(main), press: main.length === 1 ? s.translatePress : 'hold',
+    };
+    const actions = [translate];
+    for (const [id, button, custom, press] of own) {
+        const tokens = slotTokens(button, custom);
+        // The button of Translate does nothing else when it is pressed the same way, or is one of several.
+        if (!tokens.length || (tokens.some(t => main.includes(t)) && (buttonKey(tokens) !== translate.key || main.length > 1 || press === translate.press))) continue;
+        actions.push({ id, token: button, key: buttonKey(tokens), press });
+    }
+    return actions;
+};
+
 // Buttons the hints at the bottom of the screen show next to each action.
 export const buildControlKeys = (s: Settings): ControlKeys => {
-    if (!s.showButtonHints) return { toggle: [], retry: [], pause: [], source: [], close: [], closeNeedsHold: false, hints: false };
+    if (!s.showButtonHints) return { toggle: [], retry: [], pause: [], source: [], close: [], how: {}, hints: false };
     const toggle = actionButtons(s.toggleLabelsButton, s.toggleCustomBinding);
     const retry = actionButtons(s.retryButton, s.retryCustomBinding);
     const quick = s.quickToggleEnabled ? quickToggleButton(s.inputMode) : null;
@@ -166,7 +200,11 @@ export const buildControlKeys = (s: Settings): ControlKeys => {
         pause: actionButtons(s.pauseButton, s.pauseCustomBinding),
         source: actionButtons(s.sourceButton, s.sourceCustomBinding),
         close: shortcutButtons(s.inputMode, s.customBinding),
-        closeNeedsHold: s.holdTimeDismiss > 0,
+        how: {
+            toggle: quickWorks ? 'press' : s.togglePress, retry: s.retryPress, pause: s.pausePress, source: s.sourcePress,
+            // A hold of no time is a press.
+            close: s.translatePress === 'hold' && s.holdTimeDismiss <= 0 ? 'press' : s.translatePress,
+        },
         hints: true,
     };
 };
@@ -241,6 +279,11 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     retryCustomBinding: serverSettings.retry_custom_binding ?? null,
                     sourceButton: serverSettings.source_button ?? 'none',
                     sourceCustomBinding: serverSettings.source_custom_binding ?? null,
+                    translatePress: serverSettings.translate_press ?? 'hold',
+                    togglePress: serverSettings.toggle_press ?? 'press',
+                    pausePress: serverSettings.pause_press ?? 'press',
+                    sourcePress: serverSettings.source_press ?? 'press',
+                    retryPress: serverSettings.retry_press ?? 'press',
                     useFreeProviders: serverSettings.use_free_providers !== false, // Default to true (deprecated)
                     ocrProvider: serverSettings.ocr_provider || "chromescreenai", // OCR provider setting
                     translationProvider: serverSettings.translation_provider || "freegoogle", // Translation provider setting
@@ -376,6 +419,11 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 retryCustomBinding: 'retry_custom_binding',
                 sourceButton: 'source_button',
                 sourceCustomBinding: 'source_custom_binding',
+                translatePress: 'translate_press',
+                togglePress: 'toggle_press',
+                pausePress: 'pause_press',
+                sourcePress: 'source_press',
+                retryPress: 'retry_press',
                 useFreeProviders: 'use_free_providers',
                 ocrProvider: 'ocr_provider',
                 translationProvider: 'translation_provider',
@@ -566,8 +614,10 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
 
     useEffect(() => {
         logic.setControlKeys(buildControlKeys(settings));
+        logic.setButtonActions(buildButtonActions(settings));
     }, [settings.inputMode, settings.customBinding, settings.quickToggleEnabled, settings.holdTimeDismiss,
-        settings.toggleLabelsButton, settings.toggleCustomBinding, settings.retryButton, settings.retryCustomBinding, settings.pauseButton, settings.pauseCustomBinding, settings.sourceButton, settings.sourceCustomBinding, settings.showButtonHints]);
+        settings.toggleLabelsButton, settings.toggleCustomBinding, settings.retryButton, settings.retryCustomBinding, settings.pauseButton, settings.pauseCustomBinding, settings.sourceButton, settings.sourceCustomBinding, settings.showButtonHints,
+        settings.translatePress, settings.togglePress, settings.pausePress, settings.sourcePress, settings.retryPress]);
 
     return (
         <SettingsContext.Provider value={{

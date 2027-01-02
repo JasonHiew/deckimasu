@@ -5,7 +5,8 @@ import { Router } from "@decky/ui";
 import { TextRecognizer, TextRegion, NetworkError, ApiKeyError, RateLimitError, ModelNotAvailableError } from "./TextRecognizer";
 import { TextTranslator } from "./TextTranslator";
 import type { TranslatedRegion } from "./TextTranslator";
-import { Input, InputMode, ActionType, ProgressInfo, inputModeButtons, quickToggleButton } from "./Input";
+import { Input, InputMode, ActionType, ProgressInfo, quickToggleButton } from "./Input";
+import { ActionId, ButtonAction } from "./ButtonPresses";
 import { ImageState, shorterKey } from "./Overlay";
 import type { LiveSourceText } from "./Overlay";
 import { RECOGNIZING, TRANSLATING } from "./StatusTab";
@@ -164,6 +165,7 @@ export class GameTranslatorLogic {
     private toggleLabelsButton: string = 'none';
     private retryButton: string = 'none';
     private sourceButton: string = 'none';
+    private buttonActions: ButtonAction[] = [];
     // The label toggle whose button is still down.
     private togglePress: { at: number; hid: boolean } | null = null;
     private toggleHeldListeners: Array<(held: boolean) => void> = [];
@@ -260,10 +262,9 @@ export class GameTranslatorLogic {
             }
         });
 
-        // The separately-bound pause and hide-labels buttons fire on a single press.
-        this.shortcutInput.onButtonDown((name: string) => this.handleAssignedButton(name));
-        this.shortcutInput.onButtonUp((name: string) => {
-            if (name === this.toggleLabelsButton) this.releaseToggle();
+        this.shortcutInput.onAction((id, instant) => this.handleAction(id, instant));
+        this.shortcutInput.onActionUp(id => {
+            if (id === 'toggle') this.releaseToggle();
         });
 
         // A UI reload forgets the holds, but the backend may still keep a game frozen from before it.
@@ -646,30 +647,35 @@ export class GameTranslatorLogic {
 
     private syncAssignedButtons = (): void => {
         this.shortcutInput.setAssignedButtons(this.assignedButtons());
+        const translate = this.buttonActions.find(a => a.id === 'translate');
+        const actions = this.buttonActions.filter(a => a.id === 'translate' || !(a.id === 'toggle' && this.quickShowsOriginal()));
+        this.shortcutInput.setActions(actions, translate?.press ?? 'hold', actions.some(a => a !== translate && a.key === translate?.key));
     }
 
-    // Fires on a single press of either separately-bound button.
-    private handleAssignedButton = (name: string): void => {
+    // Every action with its button and how that is pressed
+    setButtonActions = (actions: ButtonAction[]): void => {
+        this.buttonActions = actions;
+        this.syncAssignedButtons();
+    }
+
+    private handleAction = (id: ActionId, instant: boolean): void => {
         // While the dictionary is open its own buttons are in use.
         if (!this.enabled || this.imageState.isLookupOpen()) return;
-        // Each half of the main combo arrives as its own press, so a button shared with it must not double as an action.
-        const mainButtons = inputModeButtons(this.shortcutInput.getInputMode());
-        const pressed = name === 'BOTH_PADS' ? ['LEFT_PAD_TOUCH', 'RIGHT_PAD_TOUCH'] : [name];
-        if (pressed.some(b => mainButtons.includes(b))) return;
-        if (this.pauseButton !== 'none' && name === this.pauseButton) {
-            this.toggleSelectionMode();
-            return;
-        }
-        if (this.sourceButton !== 'none' && name === this.sourceButton) {
-            this.imageState.emitNav('source');
-            return;
-        }
-        if (this.retryButton !== 'none' && name === this.retryButton) {
-            this.retryTranslation().catch(err => logger.error('Translator', 'Retry failed', err));
-            return;
-        }
-        if (this.toggleLabelsButton !== 'none' && name === this.toggleLabelsButton && !this.quickShowsOriginal()) {
-            this.pressToggle();
+        switch (id) {
+            case 'pause':
+                this.toggleSelectionMode();
+                break;
+            case 'source':
+                this.imageState.emitNav('source');
+                break;
+            case 'retry':
+                this.retryTranslation().catch(err => logger.error('Translator', 'Retry failed', err));
+                break;
+            case 'toggle':
+                this.pressToggle();
+                // Nothing tells when the button goes up, so this is no peek.
+                if (!instant) this.setTogglePress(null);
+                break;
         }
     }
 

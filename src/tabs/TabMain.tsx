@@ -11,7 +11,7 @@ import { actionButtons, shortcutButtons } from "../Input";
 import { useBindings } from "./bindings";
 import { GameTranslatorLogic } from "../Translator";
 import { logger } from "../Logger";
-import { ActButton, DownloadRing, KeyCaps, KeyRow, PluginMark, SettingsLook, ToggleRow, useModeClass } from "./Rows";
+import { ActButton, DownloadRing, KeyCaps, KeyRow, PluginMark, SettingsLook, ToggleRow, pressName, useModeClass } from "./Rows";
 import { FromLanguageRow, ToLanguageRow, useLanguageRules } from "./LanguageRows";
 import { engineName, engineReady, hasProblem, missingFiles, missingKey, updateIsOut, useEngineStatus } from "./engines";
 import { askForKey } from "./KeyModal";
@@ -110,7 +110,7 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
     const [liveActive, setLiveActive] = useState<boolean>(logic.isLiveLoopActive());
     const { status } = useEngineStatus(settings, useQuickAccessVisible());
     useLanguageRules();
-    const { askSlot, clearSlot } = useBindings();
+    const { askSlot, clearSlot, pressOf } = useBindings();
 
     useEffect(() => {
         const cb = (active: boolean) => setLiveActive(active);
@@ -195,6 +195,7 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
                                 names={actionButtons(settings.pauseButton, settings.pauseCustomBinding)}
                                 onActivate={() => askSlot('pause')}
                                 onClear={() => clearSlot('pause')}
+                                {...pressOf('pause')}
                             />
                         )}
                         {live && (
@@ -204,6 +205,7 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
                                 names={actionButtons(settings.sourceButton, settings.sourceCustomBinding)}
                                 onActivate={() => askSlot('source')}
                                 onClear={() => clearSlot('source')}
+                                {...pressOf('source')}
                             />
                         )}
                         <ToggleRow label="Incognito" hint={settings.incognito ? 'Forgotten when you turn this off' : undefined} checked={settings.incognito} onChange={(value) => updateSetting('incognito', value, 'Incognito')} />
@@ -214,7 +216,7 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
             )}
 
             {tellsShortcut ? (
-                <div className="dt-tip">Hold <KeyCaps names={shortcutButtons(settings.inputMode, settings.customBinding)} /> to translate in-game</div>
+                <div className="dt-tip">{settings.translatePress === 'hold' ? 'Hold' : pressName(settings.translatePress)} <KeyCaps names={shortcutButtons(settings.inputMode, settings.customBinding)} /> to translate in-game</div>
             ) : (
                 !settings.hideKofi && <KofiButton />
             )}

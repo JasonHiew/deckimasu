@@ -8,6 +8,8 @@ import { call } from "@decky/api";
 import { CSSProperties, VFC, forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { logger } from "../Logger";
 import type { NavButton } from "../Input";
+import { KeyHint } from "../KeyIcon";
+import { BsArrowDownUp, BsArrowLeft, BsArrowLeftRight } from "react-icons/bs";
 import { Glossary } from "./StructuredContent";
 import { PitchGraph } from "./PitchAccent";
 import { getShowRomaji, toRomaji } from "./romaji";
@@ -249,18 +251,13 @@ interface DictionaryPopupProps {
     embedded?: boolean;
     // Called after a word is saved to or removed from the bookmarks
     onBookmarksChanged?: () => void;
+    // The font of the text boxes, for the text that was tapped
+    fontFamily?: string;
 }
-
-const HintKey: VFC<{ label: string }> = ({ label }) => (
-    <span style={{
-        display: 'inline-block', minWidth: '16px', padding: '0 4px', marginRight: '3px', borderRadius: '8px',
-        background: 'rgba(255,255,255,0.18)', textAlign: 'center', fontWeight: 'bold',
-    }}>{label}</span>
-);
 
 export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopupProps>(({
     text, initialOffset, side, showControllerHints = false, onClose, onSendText, onSendWord,
-    embedded = false, onBookmarksChanged,
+    embedded = false, onBookmarksChanged, fontFamily,
 }, ref) => {
     const [history, setHistory] = useState<HistoryItem[]>([{ kind: 'scan', offset: initialOffset }]);
     const [result, setResult] = useState<LookupResult | null>(null);
@@ -644,8 +641,8 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
                 background: 'rgba(22, 24, 30, 0.97)',
                 color: '#fff',
                 borderRadius: '10px',
-                border: '1px solid rgba(255,255,255,0.15)',
-                boxShadow: embedded ? undefined : '0 6px 24px rgba(0,0,0,0.5)',
+                // The edge of the text boxes' glass
+                boxShadow: `inset 0 0 0 0.67px rgba(255,255,255,0.22), inset 0 1.3px 0 rgba(255,255,255,0.1)${embedded ? '' : ', 0 6px 24px rgba(0,0,0,0.5)'}`,
                 overflow: 'hidden',
                 animation: 'dtDictFadeIn 0.15s ease-out forwards',
             } as CSSProperties}
@@ -666,6 +663,7 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
                 background: 'rgba(255,255,255,0.05)',
                 borderBottom: '1px solid rgba(255,255,255,0.12)',
                 wordBreak: 'break-all',
+                fontFamily,
             }}>
                 {renderStrip()}
             </div>
@@ -673,7 +671,7 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
             {/* Actions */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 12px', flexWrap: 'wrap', flexShrink: 0 }}>
                 {history.length > 1 && (
-                    <div style={BUTTON_STYLE} onClick={goBack}>‹ Back</div>
+                    <div style={BUTTON_STYLE} onClick={goBack}><BsArrowLeft size={12} /> Back</div>
                 )}
                 {/* Icon only in the narrow layout, so the action row stays on one line */}
                 <div style={BUTTON_STYLE} onClick={() => onSendText(text)} title="Send to phone">
@@ -687,7 +685,7 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
                     <>
                         <div style={{ ...BUTTON_STYLE, padding: '6px 10px' }} onClick={swapSide}
                              title={layout.wide ? 'Move to the other edge' : 'Move to the other side'}>
-                            {layout.wide ? '⇅' : '⇄'}
+                            {layout.wide ? <BsArrowDownUp size={12} /> : <BsArrowLeftRight size={12} />}
                         </div>
                         <div style={{ ...BUTTON_STYLE, padding: '6px 10px', minWidth: '28px', justifyContent: 'center' }}
                              onClick={cycleLayout} title="Change size">{layout.label}</div>
@@ -759,21 +757,20 @@ export const DictionaryPopup = forwardRef<DictionaryPopupHandle, DictionaryPopup
                     padding: '6px 12px',
                     fontSize: '11px',
                     lineHeight: '18px',
-                    opacity: 0.75,
                     borderTop: '1px solid rgba(255,255,255,0.12)',
                     display: 'flex',
                     flexWrap: 'wrap',
-                    columnGap: '10px',
+                    gap: '4px 10px',
                 }}>
-                    <span><HintKey label="◀▶" />word</span>
-                    <span><HintKey label="L1" /><HintKey label="R1" />character</span>
-                    <span><HintKey label="▲▼" />entry</span>
-                    <span><HintKey label="A" />save</span>
-                    <span><HintKey label="X" />send text</span>
-                    <span><HintKey label="Y" />send word</span>
-                    <span><HintKey label="B" />{history.length > 1 ? 'back' : 'close'}</span>
-                    {!embedded && <span><HintKey label="Select" />side</span>}
-                    {!embedded && <span><HintKey label="Start" />size</span>}
+                    <KeyHint keys={['DPAD_LEFT', 'DPAD_RIGHT']}>Word</KeyHint>
+                    <KeyHint keys={['L1', 'R1']}>Character</KeyHint>
+                    <KeyHint keys={['DPAD_UP', 'DPAD_DOWN']}>Entry</KeyHint>
+                    <KeyHint keys={['A']}>Save</KeyHint>
+                    <KeyHint keys={['X']}>Send text</KeyHint>
+                    <KeyHint keys={['Y']}>Send word</KeyHint>
+                    <KeyHint keys={['B']}>{history.length > 1 ? 'Back' : 'Close'}</KeyHint>
+                    {!embedded && <KeyHint keys={['Select']}>Side</KeyHint>}
+                    {!embedded && <KeyHint keys={['Start']}>Size</KeyHint>}
                 </div>
             )}
         </div>

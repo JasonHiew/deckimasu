@@ -123,6 +123,8 @@ Bookmarks are stored separately from the translation cache, with their own copy 
 
 ### Controller
 
+Each action on the Buttons page can be set to a single press, a double press, a triple press or a hold, in the list beside its button. One button can have several actions that way, for example hold L4 to translate and press L4 to switch the language.
+
 Controller navigation can be turned off under Buttons → Controller navigation (useful if the game reacts to the buttons). The sticks work like the D-pad and repeat while held.
 
 | Where | Button | Action |
@@ -132,14 +134,14 @@ Controller navigation can be turned off under Buttons → Controller navigation 
 | Overlay | L1 | Hide or show all translations, to see the game underneath (also the Hide button) |
 | Overlay | R1, or the button chosen for Switch language | Switch the boxes between original and translated text |
 | Overlay | B | Clear the selection |
-| Dictionary | ◀ ▶ (D-pad or stick) | Previous / next word |
+| Dictionary | ← → (D-pad or stick) | Previous / next word |
 | Dictionary | L1 / R1 | Move the lookup one character |
-| Dictionary | ▲ ▼ (D-pad or stick) | Pick an entry |
+| Dictionary | ↑ ↓ (D-pad or stick) | Pick an entry |
 | Dictionary | A | Save or unsave the picked entry's word |
 | Dictionary | X | Send the box's text to your phone |
 | Dictionary | Y | Send the picked entry's word (dictionary form only) |
 | Dictionary | B | Back after following a cross-reference, otherwise close |
-| Dictionary | Select | Move the popup to the other side (also the ⇄ button); in the Wide size, between top and bottom (⇅) |
+| Dictionary | Select | Move the popup to the other side (also the button with the two arrows); in the Wide size, between top and bottom |
 | Dictionary | Start | Change the popup size: ½, ⅓ or ⅔ of the screen's width, or Wide: full width and about half the height, at the top or bottom, so captions stay visible. Remembered for next time |
 
 The same controls work in the dictionary opened from the Saved words page and from saved translations.

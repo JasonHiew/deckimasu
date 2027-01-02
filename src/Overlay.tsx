@@ -8,7 +8,7 @@ import {
     BOX_PAD_X, GROUND_COLS, LABEL_LINE_HEIGHT, LABEL_PAD_X, backdropMoved, eraseText, evenPlates, inkRows, inkedLook, isErased, labelPaint, labelSpot, layoutLabelsAtLeast, lightStrokes, paintWiped, readBackdrop, sampleLook,
     textIsLight, turnedPlace, turnedRect,
 } from "./LabelLook";
-import type { Backdrop, FontCut, GlyphReach, Glyphs, LabelInput, LabelLook, LabelSpot, LabelStyle, LayoutMemory, Measure, Wiped } from "./LabelLook";
+import type { Backdrop, FontCut, GlyphReach, Glyphs, LabelBox, LabelInput, LabelLook, LabelSpot, LabelStyle, LayoutMemory, Measure, Wiped } from "./LabelLook";
 import { applyLabelInk, rectTouchesBlocks } from "./LiveLabels";
 import type { LabelPercents } from "./LiveLabels";
 import { hasTakenOff, wholeRegion } from "./Beside";
@@ -18,7 +18,8 @@ import type { BorderStyle, ControlKeys, Obstacle, OverlayAction, ScreenRect, Tab
 import { CompositionRequest, UIComposition } from "./UIComposition";
 import type { NavButton, ProgressInfo } from "./Input";
 import { DictionaryPopup, DictionaryPopupHandle } from "./dictionary/DictionaryPopup";
-import { COMFORTABLE_TEXT, OriginalText, estimateCharOffset, firstJapaneseOffset, outlineOf } from "./OriginalText";
+import { BoxLook, COMFORTABLE_TEXT, OriginalText, estimateCharOffset, firstJapaneseOffset, outlineOf } from "./OriginalText";
+import type { Box } from "./overlayLayout";
 import { firstBox, linkBoxes } from "./overlayNavigation";
 import { PromptPlace, placePrompts } from "./overlayPrompts";
 import { screenUnit } from "./overlayLayout";
@@ -68,8 +69,10 @@ const TEXT_SHADOW_ON_PANEL = '0 1px 2px rgba(0,0,0,0.6)';
 interface ShotLook {
     looks: Array<LabelLook | null>;
     backdrop: Backdrop | null;
+    // Whose letters are gone from the picture
+    wiped: boolean[];
 }
-const NO_SHOT: ShotLook = { looks: [], backdrop: null };
+const NO_SHOT: ShotLook = { looks: [], backdrop: null, wiped: [] };
 
 interface ShotText {
     rect: TextRegion['rect'];
@@ -122,7 +125,7 @@ class ShotReader {
     }
 }
 
-const NO_KEYS: ControlKeys = { toggle: [], retry: [], pause: [], source: [], close: [], closeNeedsHold: false, hints: false };
+const NO_KEYS: ControlKeys = { toggle: [], retry: [], pause: [], source: [], close: [], how: {}, hints: false };
 
 // When Live mode shows the text in the game's language: while the game is paused to look words up, all the time, or only with R1.
 export type LiveSourceText = 'paused' | 'always' | 'off';
@@ -871,6 +874,16 @@ export const TranslatedTextOverlay: VFC<{
     useEffect(() => { drawnTexts.current = new Map(liveMode ? regions.filter(r => r.liveId !== undefined && !r.pending && !r.lost).map(r => [r.labelKey ?? r.liveId, r.translatedText]) : []); });
     useEffect(() => { if (tooLong.current.length) onTooLong?.(tooLong.current); });
     const spotsMade = useRef<{ backdrop: Backdrop | null; spots: Map<string, LabelSpot | null> }>({ backdrop: null, spots: new Map() });
+    // Kept as long as the picture behind them stays the same
+    const spotAt = (look: LabelLook, backdrop: Backdrop, box: LabelBox, angle = 0, inPlace = false): LabelSpot | null => {
+        const made = spotsMade.current;
+        if (made.backdrop !== backdrop) made.spots.clear();
+        made.backdrop = backdrop;
+        const key = [labelStyle, box.left, box.top, box.width, box.height, angle, inPlace, look.bg, look.fg, look.flat, !!look.reach, look.accents?.map(a => a.colour.join()).join(';')].join();
+        let spot = made.spots.get(key);
+        if (spot === undefined) made.spots.set(key, spot = labelSpot(look, backdrop, box, labelStyle, angle, inPlace));
+        return spot;
+    };
     const [, setFontEpoch] = useState(0);
 
     // The text in the game's language, where it was asked for and where there is no translation
@@ -1122,6 +1135,8 @@ export const TranslatedTextOverlay: VFC<{
         }
     }, [liveMode, imageData, coming, drawnImage, labelStyle]);
 
+    // In the game's own language a text without a translation is drawn like the others.
+    const wipesAll = sourceView && regions.some(r => r.silent || r.failed);
     // Before the labels are painted, or they would show on plain plates first.
     useLayoutEffect(() => {
         const img = imgRef.current;
@@ -1140,10 +1155,11 @@ export const TranslatedTextOverlay: VFC<{
             const out = erased?.getContext('2d');
             const clean = out?.createImageData(width, height);
             const pixels = clean ? reader.pixels.slice() : reader.pixels;
+            const isWiped = regions.map((r, i) => !!out && !!texts[i].wiped && (showsSource(r) ? sourceView : !r.silent && !r.failed));
             if (out && clean) {
                 texts.forEach(({ wiped }, i) => {
                     // The text of a failed translation stays, under a label of its own.
-                    if (!wiped || regions[i].silent || regions[i].failed) return;
+                    if (!wiped || !isWiped[i]) return;
                     paintWiped(clean.data, wiped);
                     paintWiped(pixels, wiped);
                 });
@@ -1156,12 +1172,13 @@ export const TranslatedTextOverlay: VFC<{
                 backdrop: !needed || labelStyle === 'solid' ? null
                     : out ? readBackdrop(pixels, width, height, [], GROUND_COLS)
                     : readBackdrop(pixels, width, height, texts.map(({ rect, look }, i) => ({ rect: turnedRect(rect, regions[i].angle ?? 0), look }))),
+                wiped: isWiped,
             });
         } catch (error) {
             logger.debug('Overlay', 'Label colours could not be read from the screenshot', error);
             setShot(NO_SHOT);
         }
-    }, [liveMode, imageData, regions, drawnImage, labelStyle]);
+    }, [liveMode, imageData, regions, drawnImage, labelStyle, wipesAll]);
 
     // A web font that arrives late changes every measured width.
     useEffect(() => {
@@ -1311,8 +1328,8 @@ export const TranslatedTextOverlay: VFC<{
             if (selectedIndex !== null) list.push({ verb: 'Look up', keys: key('A'), onTap: () => openFromController(selectedIndex) });
             else if (navigates) list.push({ verb: 'Choose', keys: ['D-pad'], onTap: () => setSelectedIndex(firstIndex()) });
         }
-        if (!selectionActive) list.push({ verb: translationsVisible ? 'Hide' : 'Show', keys: toggleKeys(key('L1')), isToggle: true, onTap: toggleLabels });
-        if (canSwitch) list.push({ verb: sourceView ? 'Translation' : 'Original', keys: controlKeys.source.length ? controlKeys.source : key('R1'), onTap: switchLanguage });
+        if (!selectionActive) list.push({ verb: translationsVisible ? 'Hide' : 'Show', keys: toggleKeys(key('L1')), how: controlKeys.toggle.length ? controlKeys.how.toggle : undefined, isToggle: true, onTap: toggleLabels });
+        if (canSwitch) list.push({ verb: sourceView ? 'Translation' : 'Original', keys: controlKeys.source.length ? controlKeys.source : key('R1'), how: controlKeys.source.length ? controlKeys.how.source : undefined, onTap: switchLanguage });
         if (selectionActive) list.push({ verb: 'Back', keys: key('B'), onTap: () => onExitSelection?.() });
         return list;
     })();
@@ -1404,7 +1421,7 @@ export const TranslatedTextOverlay: VFC<{
                             width: `${imageDimensions.width}px`,
                             height: `${imageDimensions.height}px`,
                             imageRendering: 'pixelated',
-                            visibility: translationsVisible && !sourceView ? 'visible' : 'hidden',
+                            visibility: translationsVisible ? 'visible' : 'hidden',
                             pointerEvents: 'none',
                         }} />
                     )}
@@ -1597,19 +1614,10 @@ export const TranslatedTextOverlay: VFC<{
                         tooLong.current = regions.filter((region, i) => layouts[i].tooLong && !region.pending && !region.waiting);
 
                         const backdrop = liveMode ? liveBackdrop : shot.backdrop;
-                        const made = spotsMade.current;
-                        if (made.backdrop !== backdrop) made.spots.clear();
-                        made.backdrop = backdrop;
                         const spotFor = (look: LabelLook | null | undefined, left: number, top: number, width: number, height: number, angle: number, inPlace: boolean) => {
                             // Under two pixels the picture is not laid out yet, and boxes in shares of it come out huge.
                             if (!backdrop || !look || (look.flat && !look.erased && labelStyle !== 'glass') || labelStyle === 'solid' || imgWidth < 2 || imgHeight < 2) return null;
-                            const key = [labelStyle, left, top, width, height, angle, inPlace, look.bg, look.fg, look.flat, !!look.reach, look.accents?.map(a => a.colour.join()).join(';')].join();
-                            let spot = made.spots.get(key);
-                            if (spot === undefined) {
-                                const box = { left: left / imgWidth, top: top / imgHeight, width: width / imgWidth, height: height / imgHeight };
-                                made.spots.set(key, spot = labelSpot(look, backdrop, box, labelStyle, angle, inPlace));
-                            }
-                            return spot;
+                            return spotAt(look, backdrop, { left: left / imgWidth, top: top / imgHeight, width: width / imgWidth, height: height / imgHeight }, angle, inPlace);
                         };
 
                         let plates = layouts;
@@ -1812,13 +1820,33 @@ export const TranslatedTextOverlay: VFC<{
                     {/* The text as the game wrote it, where that is asked for or there is no translation */}
                     {translationsVisible && regions.some(showsSource) && (() => {
                         const { vw, vh } = getViewport();
+                        const width = (liveBox ? liveBox.width : imageDimensions.width) || vw, height = (liveBox ? liveBox.height : imageDimensions.height) || vh;
+                        const backdrop = liveMode ? liveBackdrop : shot.backdrop;
+                        // The same backgrounds and colours as the translations
+                        const lookOf = (index: number, place: Box | null, onPlate: boolean): BoxLook => {
+                            const look = regions[index].look ?? shot.looks[index];
+                            const isBare = labelStyle === 'none' && shot.wiped[index] && !onPlate;
+                            const spot = place && backdrop && look && labelStyle !== 'solid' && (labelStyle === 'glass' || (isBare && (!look.flat || look.erased))) && width >= 2 && height >= 2
+                                ? spotAt(look, backdrop, { left: place.left / width, top: place.top / height, width: (place.right - place.left) / width, height: (place.bottom - place.top) / height })
+                                : null;
+                            if (!spot) {
+                                const paint = labelPaint(look?.reach && labelStyle === 'none' ? { ...look, flat: true } : look, onPlate ? 1 : labelOpacity);
+                                return { background: paint.plate, color: paint.text };
+                            }
+                            return {
+                                color: spot.text,
+                                textShadow: spot.light && !spot.glass ? (spot.scene < 0.5 ? TEXT_SHADOW_ON_PANEL : TEXT_SHADOW) : undefined,
+                                plate: spot.glass ? <PlateGlass spot={spot} wider={[0, 0]} opacity={onPlate ? 1 : labelOpacity} /> : undefined,
+                            };
+                        };
                         return (
                             <OriginalText
+                                lookOf={lookOf}
                                 regions={regions}
                                 shown={regions.map(showsSource)}
                                 scale={getScalingFactor()}
-                                width={(liveBox ? liveBox.width : imageDimensions.width) || vw}
-                                height={(liveBox ? liveBox.height : imageDimensions.height) || vh}
+                                width={width}
+                                height={height}
                                 unit={unit}
                                 fontScale={fontScale}
                                 minTextSize={minTextSize}
@@ -1855,6 +1883,7 @@ export const TranslatedTextOverlay: VFC<{
                     initialOffset={lookup.offset}
                     side={lookup.side}
                     showControllerHints={lookup.viaController}
+                    fontFamily={buildTranslatedFontFamily(translatedTextFontFamily)}
                     onClose={closeLookup}
                     onSendText={(text) => onSendRegion?.(text)}
                     onSendWord={(word) => onSendWord?.(word)}
