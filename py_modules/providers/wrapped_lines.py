@@ -89,3 +89,18 @@ def is_caseless(text: str) -> bool:
 
 def join_wrapped_lines(text: str) -> str:
     return "\n".join(split_lines(text, labels=False)) if "\n" in text else text
+
+
+def on_one_line(text: str) -> str:
+    """All of the text in one line, for whatever reads only up to the first line break."""
+    lines = split_lines(text, labels=False)
+    out = lines[0] if lines else ""
+    for line in lines[1:]:
+        if not (_written_in(out, _NO_SPACE) and _written_in(line, _NO_SPACE)):
+            out += " " + line
+        elif out[-1] in _SENTENCE_ENDERS or out[-1] in _LINE_ENDERS:
+            out += line
+        else:
+            # Entries of a menu must not run into one word
+            out += "\u3000" + line
+    return out
