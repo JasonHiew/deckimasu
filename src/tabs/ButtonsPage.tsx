@@ -4,7 +4,7 @@ import { VFC, useEffect, useState } from "react";
 import { call } from "@decky/api";
 import { useSettings } from "../SettingsContext";
 import { actionButtons, shortcutButtons } from "../Input";
-import { Group, KeyCaps, KeyRow, ModePart, StepRow, ToggleRow, keyName } from "./Rows";
+import { Group, KeyCaps, KeyRow, ModePart, StepRow, ToggleRow, keyName, pressName } from "./Rows";
 import { useBindings } from "./bindings";
 
 // What the backend says about the controllers it listens to.
@@ -31,11 +31,11 @@ const seconds = (value: number) => `${value.toFixed(1)} s`;
 
 export const ButtonsPage: VFC = () => {
     const { settings, updateSetting } = useSettings();
-    const { askMain, askSlot, clearSlot, usesPads, quick, quickClash, gated, setQuick } = useBindings();
+    const { askMain, askSlot, clearSlot, pressOf, usesPads, quick, quickClash, gated, setQuick } = useBindings();
     const status = useControllerStatus();
     // Paddles and pads only come through the Deck's own controller or a Steam Controller. Off stops the monitors, so their state says nothing then.
     const paddlesUnavailable = settings.enabled && status !== null && !status.hidraw?.device_path && !status.triton?.device_paths?.length;
-    const stray = (slot: 'pause' | 'toggle' | 'retry', hint: string) => usesPads(slot) ? `${hint}. A stray touch can set it off` : hint;
+    const stray = (slot: 'pause' | 'toggle' | 'retry' | 'source', hint: string) => usesPads(slot) ? `${hint}. A stray touch can set it off` : hint;
 
     return (
         <>
@@ -44,10 +44,11 @@ export const ButtonsPage: VFC = () => {
                     label="Translate"
                     hint={paddlesUnavailable
                         ? 'No Steam Deck or Steam Controller found, so paddles and touchpads do not work here. Hold any other button or key'
-                        : 'Hold to translate, hold again to close'}
+                        : `${settings.translatePress === 'hold' ? 'Hold' : pressName(settings.translatePress)} to translate, and again to close. Another action can have the same button, pressed another way`}
                     tone={paddlesUnavailable ? 'warn' : undefined}
                     names={shortcutButtons(settings.inputMode, settings.customBinding)}
                     onActivate={askMain}
+                    {...pressOf('translate')}
                 />
                 {quick !== null && (
                     <ToggleRow
@@ -62,18 +63,30 @@ export const ButtonsPage: VFC = () => {
                 {!gated && (
                     <KeyRow
                         label={quick === null ? 'Show original' : 'Show original with another button'}
-                        hint={stray('toggle', 'Press to hide the translation, press again to bring it back')}
+                        hint={stray('toggle', 'Hides the translation, and brings it back')}
                         names={actionButtons(settings.toggleLabelsButton, settings.toggleCustomBinding)}
                         onActivate={() => askSlot('toggle')}
                         onClear={() => clearSlot('toggle')}
+                        {...pressOf('toggle')}
                     />
                 )}
                 <KeyRow
                     label="Pick words"
-                    hint={stray('pause', 'Freezes the game, the d-pad moves over the text')}
+                    hint={stray('pause', 'Pauses the game to look words up, in Live mode too. The same again to play on')}
                     names={actionButtons(settings.pauseButton, settings.pauseCustomBinding)}
                     onActivate={() => askSlot('pause')}
                     onClear={() => clearSlot('pause')}
+                    {...pressOf('pause')}
+                />
+                <KeyRow
+                    label="Switch language"
+                    hint={stray('source', settings.sourceButton === 'none'
+                        ? 'Shows the original text instead of the translation, and back. Until you choose a button, R1 does it, but not while you play in Live mode'
+                        : 'Shows the original text instead of the translation, and back. Works while you play in Live mode too')}
+                    names={actionButtons(settings.sourceButton, settings.sourceCustomBinding)}
+                    onActivate={() => askSlot('source')}
+                    onClear={() => clearSlot('source')}
+                    {...pressOf('source')}
                 />
             </Group>
             <Group title="Timing">
@@ -103,10 +116,11 @@ export const ButtonsPage: VFC = () => {
                     names={actionButtons(settings.retryButton, settings.retryCustomBinding)}
                     onActivate={() => askSlot('retry')}
                     onClear={() => clearSlot('retry')}
+                    {...pressOf('retry')}
                 />
                 <ToggleRow
                     label="Controller navigation"
-                    hint="Over a translated screenshot the d-pad picks a text box, A looks it up and R1 shows the original text. Turn it off if the game reacts to these buttons"
+                    hint={`Over a translated screenshot the d-pad picks a text box, A looks it up${settings.sourceButton === 'none' ? ' and R1 shows the original text' : ''}. Turn it off if the game reacts to these buttons`}
                     checked={settings.overlayControllerNavigation}
                     onChange={(value) => updateSetting('overlayControllerNavigation', value, 'Controller navigation')}
                 />

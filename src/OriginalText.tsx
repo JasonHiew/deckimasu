@@ -2,7 +2,7 @@
 // in columns where the game writes top to bottom, and ready to be tapped for the dictionary
 
 import { VFC, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type { TextRegion } from "./TextRecognizer";
 import type { HorizontalTextAlignment } from "./Overlay";
 import { FuriganaSegments, annotateTexts, getShowFurigana, hasKanji } from "./dictionary/furigana";
@@ -171,6 +171,15 @@ function useFurigana(texts: string[]): Record<string, FuriganaSegments> {
 const PAD = 4;
 const GAP = 2;
 
+/** What a box stands on and the colour of its text, as for the translations */
+export interface BoxLook {
+    background?: string;
+    color: string;
+    textShadow?: string;
+    /** Drawn under the text */
+    plate?: ReactNode;
+}
+
 export const OriginalText: VFC<{
     regions: TextRegion[];
     /** Which of them are drawn here; the others only keep their place */
@@ -187,9 +196,11 @@ export const OriginalText: VFC<{
     fontStyle: CSSProperties;
     picked: number | null;
     opened: number | null;
+    /** onPlate: it covers others, so it can't go without a background */
+    lookOf: (index: number, place: Box | null, onPlate: boolean) => BoxLook;
     labelRef: (index: number, element: HTMLDivElement | null) => void;
     onOpen: (index: number, offset: number, clientX: number) => void;
-}> = ({ regions, shown, scale, width, height, unit, fontScale, minTextSize, alignment, fontFamily, fontStyle, picked, opened, labelRef, onOpen }) => {
+}> = ({ regions, shown, scale, width, height, unit, fontScale, minTextSize, alignment, fontFamily, fontStyle, picked, opened, lookOf, labelRef, onOpen }) => {
     const { widthFactor, heightFactor, generalFactor } = scale;
     const rootRef = useRef<HTMLDivElement>(null);
     const indexes = regions.map((_, i) => i).filter(i => shown[i]);
@@ -200,11 +211,14 @@ export const OriginalText: VFC<{
     // before the browser paints. The fits are for one layout only: once anything that
     // changes the labels changes, they are drawn in their own place again
     const [fontsLoaded, setFontsLoaded] = useState(0);
+    // Live mode sends its labels again with every look at the screen, mostly the same ones
+    const drawn = indexes.map(i => [i, regions[i].text, ...Object.values(regions[i].rect), regions[i].alignment]).join('\u0000');
+    const places = regions.map(r => Object.values(r.rect)).join();
     const layoutKey = useMemo(() => ({}), [
-        regions, shown.join(), furigana, fontScale, minTextSize, alignment, fontFamily,
+        drawn, places, shown.join(), furigana, fontScale, minTextSize, alignment, fontFamily,
         fontStyle.fontStyle, fontStyle.fontWeight, widthFactor, heightFactor, width, height, unit, fontsLoaded,
     ]);
-    const [labelFits, setLabelFits] = useState<{ key: object; fits: LabelFit[] } | null>(null);
+    const [labelFits, setLabelFits] = useState<{ key: object; fits: LabelFit[]; frames: Box[] } | null>(null);
     const drawnLabels = useRef<(Label & { element: HTMLDivElement | null; vertical: boolean; withRuby: boolean })[]>([]);
     useLayoutEffect(() => {
         const root = rootRef.current?.getBoundingClientRect();
@@ -215,7 +229,7 @@ export const OriginalText: VFC<{
         const place = (r: DOMRect): Box =>
             ({ left: r.left - root.left, top: r.top - root.top, right: r.right - root.left, bottom: r.bottom - root.top });
         const measureLabel = ({ element, fontSize, vertical, withRuby }: typeof labels[number], scale: number) => {
-            const inner = element!.firstElementChild!;
+            const inner = element!.querySelector('[data-text]')!;
             const range = inner.ownerDocument.createRange();
             range.selectNodeContents(inner);
             const frame = place(element!.getBoundingClientRect());
@@ -229,6 +243,7 @@ export const OriginalText: VFC<{
             return { frame, block, text };
         };
         const drawnSizes = labels.map(label => label.element!.style.fontSize);
+        const frames = labels.map(label => place(label.element!.getBoundingClientRect()));
         const fits = separateLabels(
             labels,
             root.width,
@@ -241,7 +256,7 @@ export const OriginalText: VFC<{
             },
         );
         labels.forEach((label, i) => { label.element!.style.fontSize = drawnSizes[i]; });
-        setLabelFits({ key: layoutKey, fits: fits ?? [] });
+        setLabelFits({ key: layoutKey, fits: fits ?? [], frames });
     }, [layoutKey]);
 
     // A font that arrives late changes the size of every text
@@ -351,6 +366,9 @@ export const OriginalText: VFC<{
                 const placed = labelFits?.key === layoutKey ? labelFits.fits[k] : undefined;
                 const fit = placed && !(isPicked && placed.scale < 1 && fontSize * placed.scale < Math.max(COMFORTABLE_TEXT * unit, minFontSize)) ? placed : undefined;
 
+                const isMeasured = labelFits?.key === layoutKey;
+                const look = lookOf(index, isMeasured ? fit?.frame ?? labelFits!.frames[k] ?? null : null, isPicked && !!placed && !fit);
+
                 return (
                     <div
                         key={index}
@@ -373,13 +391,14 @@ export const OriginalText: VFC<{
                             ...place,
                             writingMode: vertical ? 'vertical-rl' : undefined,
                             boxSizing: 'border-box',
-                            backgroundColor: 'rgba(0, 0, 0, 0.92)',
-                            color: '#FFFFFF',
+                            backgroundColor: look.background,
+                            color: look.color,
+                            textShadow: look.textShadow,
                             outline: outlineOf(opened === index, picked === index),
                             // The picked or opened box goes above overlapping neighbours so it can be read
                             zIndex: isPicked ? regions.length + 1 : placed?.layer,
                             padding: '1px 2px',
-                            borderRadius: `${Math.round(6 * generalFactor)}px`,
+                            borderRadius: `${Math.max(4, Math.round(5 * generalFactor))}px`,
                             fontSize: fit && fit.scale < 1 ? `${fontSize * fit.scale}px` : `${Math.round(fontSize)}px`,
                             lineHeight: withRuby ? '1' : '1.15',
                             ...fontStyle,
@@ -401,7 +420,9 @@ export const OriginalText: VFC<{
                             } : {}),
                         }}
                     >
-                        <div style={{
+                        {look.plate}
+                        <div data-text style={{
+                            position: 'relative',
                             ...(fit ? {
                                 position: 'absolute' as const,
                                 left: `${fit.block.left - fit.frame.left}px`,

@@ -1,5 +1,6 @@
 import { call } from '@decky/api';
 import { logger } from './Logger';
+import { ActionId, ButtonAction, ButtonPresses, HOLD_MS, Press } from './ButtonPresses';
 
 export const enum Button {
     R2 = 0,
@@ -71,6 +72,31 @@ export const actionButtons = (value: string, custom: CustomBinding | null): stri
 export const shortcutButtons = (mode: InputMode, custom: CustomBinding | null): string[] =>
     mode === InputMode.CUSTOM ? customNames(custom) : inputModeButtons(mode);
 
+// Ctrl, Alt, Shift and Meta work with either side, so the right one counts as the left one.
+const LEFT_SIDE: Record<number, number> = { 97: 29, 100: 56, 54: 42, 126: 125 };
+
+// Tokens a custom binding occupies: controller names as-is, keyboard codes namespaced so they never collide with buttons.
+export const bindingTokens = (b: CustomBinding | null): string[] => {
+    if (!b) return [];
+    if (b.kind === 'tokens') return b.names ?? [];
+    if (b.kind === 'evdev') return (b.codes ?? []).map(c => `kbd:${LEFT_SIDE[c] ?? c}`);
+    return [];
+};
+
+// Physical tokens an action's value occupies (BOTH_PADS spans both pads, custom pulls from its binding).
+export const slotTokens = (value: string, custom: CustomBinding | null): string[] => {
+    if (value === 'none') return [];
+    if (value.startsWith('CUSTOM_')) return bindingTokens(custom);
+    if (value === 'BOTH_PADS') return ['LEFT_PAD_TOUCH', 'RIGHT_PAD_TOUCH'];
+    return [value];
+};
+
+export const mainTokens = (mode: InputMode, custom: CustomBinding | null): string[] =>
+    mode === InputMode.CUSTOM ? bindingTokens(custom) : inputModeButtons(mode);
+
+// The same for every action on the same button
+export const buttonKey = (tokens: string[]): string => [...tokens].sort().join('+');
+
 // With quick toggle on, the right half of a combo shortcut shows/hides labels by itself.
 export const quickToggleLabel = (mode: InputMode): string | null => {
     switch (mode) {
@@ -128,7 +154,8 @@ export interface ProgressInfo {
 }
 
 // Buttons used to navigate the overlay and dictionary popup
-export type NavButton = 'up' | 'down' | 'left' | 'right' | 'a' | 'b' | 'x' | 'y' | 'l1' | 'r1' | 'select' | 'start';
+// 'source' is no button: the one the user chose for switching the text was pressed
+export type NavButton = 'source' | 'up' | 'down' | 'left' | 'right' | 'a' | 'b' | 'x' | 'y' | 'l1' | 'r1' | 'select' | 'start';
 
 const NAV_BUTTON_MAP: Record<string, NavButton> = {
     'DPAD_UP': 'up',
@@ -185,13 +212,13 @@ const HIDRAW_BUTTON_MAP: Record<string, Button> = {
     'CUSTOM_SHORTCUT': Button.CUSTOM_SHORTCUT,
 };
 
+// How long a press of a shared button may last before the hold for Translate shows.
+const SHARED_QUIET_MS = 200;
+
 export class Input {
     private onButtonsPressedListeners: Array<(actionType: ActionType) => void> = [];
     private onProgressListeners: Array<(progressInfo: ProgressInfo) => void> = [];
     private anyButtonPressedListeners: Array<() => void> = [];
-    private buttonDownListeners: Array<(name: string) => void> = [];
-    private buttonUpListeners: Array<(name: string) => void> = [];
-    private previousButtonNames: Set<string> = new Set();
     private touchStartTime: number | null = null;
 
     private pollingInterval: ReturnType<typeof setInterval> | null = null;
@@ -240,6 +267,17 @@ export class Input {
     // Track currently pressed buttons (using Button enum values now)
     private currentlyPressedButtons: Set<Button> = new Set();
 
+    // Actions with a button of their own, and Translate where it is not held
+    private presses = new ButtonPresses(
+        (id, instant, usedUp) => this.firePress(id, instant, usedUp),
+        id => this.actionUpListeners.forEach(cb => cb(id)));
+    private actionListeners: Array<(id: ActionId, instant: boolean) => void> = [];
+    private actionUpListeners: Array<(id: ActionId) => void> = [];
+    // Whether a hold starts Translate, and whether the same button has other actions
+    private translateHeld = true;
+    private translateShared = false;
+    private prewarmTimer: ReturnType<typeof setTimeout> | null = null;
+
     // Overlay navigation: press counts from the last poll, diffed to find taps
     private navListeners: Array<(button: NavButton) => void> = [];
     private lastPressCounts: Record<string, number> | null = null;
@@ -272,6 +310,7 @@ export class Input {
             const result = await call<[], { success: boolean; buttons: string[]; presses?: Record<string, number> }>('get_hidraw_button_state');
 
             if (result && result.success && result.buttons) {
+                this.presses.update(new Set([...result.buttons, ...(result.buttons.includes('LEFT_PAD_TOUCH') && result.buttons.includes('RIGHT_PAD_TOUCH') ? ['BOTH_PADS'] : [])]), result.presses);
                 this.handleButtonState(result.buttons);
                 this.handleNavPresses(result.buttons, result.presses);
             }
@@ -285,25 +324,6 @@ export class Input {
     private handleButtonState(buttonNames: string[]): void {
         this.lastInputTime = Date.now();
         this.inputHealthy = true;
-
-        // Per-button edge events for selection-mode navigation and the separately-bound actions.
-        const nameSet = new Set(buttonNames);
-        const fire = (listeners: Array<(name: string) => void>, name: string) => {
-            for (const cb of listeners) {
-                try { cb(name); } catch (err) { logger.warn('Input', 'button listener failed', err); }
-            }
-        };
-        for (const name of nameSet) {
-            if (!this.previousButtonNames.has(name)) fire(this.buttonDownListeners, name);
-        }
-        for (const name of this.previousButtonNames) {
-            if (!nameSet.has(name)) fire(this.buttonUpListeners, name);
-        }
-        // Both pads touched together is a deliberate gesture; a single resting finger still fires but is noisier.
-        const bothNow = nameSet.has('LEFT_PAD_TOUCH') && nameSet.has('RIGHT_PAD_TOUCH');
-        const bothPrev = this.previousButtonNames.has('LEFT_PAD_TOUCH') && this.previousButtonNames.has('RIGHT_PAD_TOUCH');
-        if (bothNow !== bothPrev) fire(bothNow ? this.buttonDownListeners : this.buttonUpListeners, 'BOTH_PADS');
-        this.previousButtonNames = nameSet;
 
         // Convert button names to Button enum values
         const newPressedButtons = new Set<Button>();
@@ -493,6 +513,7 @@ export class Input {
         }
 
         if (!enabled) {
+            this.presses.reset();
             this.stopProgressAnimation();
             this.inCooldown = false;
             this.waitingForRelease = false;
@@ -606,6 +627,38 @@ export class Input {
         this.assignedButtons = new Set(names.flatMap(n => n === 'BOTH_PADS' ? ['LEFT_PAD_TOUCH', 'RIGHT_PAD_TOUCH'] : [n]));
     }
 
+    // translate: how Translate is pressed. shared: its button has other actions too.
+    setActions(actions: ButtonAction[], translate: Press, shared: boolean): void {
+        this.presses.setActions(actions);
+        this.translateHeld = translate === 'hold';
+        this.translateShared = shared;
+    }
+
+    private firePress(id: ActionId, instant: boolean, usedUp: boolean): void {
+        if (!this.enabled) return;
+        if (usedUp) {
+            this.stopProgressAnimation();
+            this.waitingForRelease = true;
+        }
+        if (id !== 'translate') {
+            this.actionListeners.forEach(cb => cb(id, instant));
+            return;
+        }
+        const send = (action: ActionType) => this.onButtonsPressedListeners.forEach(cb => cb(action));
+        if (this.overlayVisible) {
+            send(ActionType.DISMISS);
+            return;
+        }
+        if (this.liveActivation) send(ActionType.PREWARM_LIVE);
+        send(ActionType.TRANSLATE);
+    }
+
+    // A hold on a button with other actions needs some length, or every press would be one.
+    private holdTime(): number {
+        const time = this.overlayVisible ? this.dismissHoldTime : this.translateHoldTime;
+        return this.translateShared ? Math.max(time, HOLD_MS) : time;
+    }
+
     setLiveActivation(enabled: boolean): void {
         logger.info('Input', `Setting live activation to: ${enabled}`);
         this.liveActivation = enabled;
@@ -647,9 +700,10 @@ export class Input {
         }
         const now = Date.now();
         const elapsed = now - this.touchStartTime;
-        const required = this.overlayVisible ? this.dismissHoldTime : this.translateHoldTime;
+        const required = this.holdTime();
         const progress = Math.min(elapsed / required, 1);
-        this.notifyProgressListeners({ active: true, progress, forDismiss: this.overlayVisible, forLive });
+        // A short press for another action shows no progress.
+        if (!this.translateShared || elapsed >= SHARED_QUIET_MS) this.notifyProgressListeners({ active: true, progress, forDismiss: this.overlayVisible, forLive });
         if (progress < 1) {
             this.animationFrameId = requestAnimationFrame(() => this.updateProgressAnimation());
         } else {
@@ -662,6 +716,8 @@ export class Input {
     private stopProgressAnimation(): void {
         const forLive = this.liveHoldPrewarmed;
         this.touchStartTime = null;
+        if (this.prewarmTimer) clearTimeout(this.prewarmTimer);
+        this.prewarmTimer = null;
         if (this.timeoutId) clearTimeout(this.timeoutId);
         if (this.animationFrameId) cancelAnimationFrame(this.animationFrameId);
         this.timeoutId = null;
@@ -700,6 +756,7 @@ export class Input {
 
     // Whether the buttons of the current input mode are all down
     private isShortcutHeld(buttons: Button[]): boolean {
+        if (!this.translateHeld) return false;
         const needed = this.heldButtons();
         return needed.length > 0 && needed.every(b => buttons.includes(b));
     }
@@ -808,12 +865,14 @@ export class Input {
                 this.touchStartTime = Date.now();
                 // Live begins loading while the button is still held.
                 const liveStart = this.liveActivation && !this.overlayVisible;
-                if (liveStart) {
+                const prewarm = () => {
                     this.liveHoldPrewarmed = true;
                     this.onButtonsPressedListeners.forEach(cb => cb(ActionType.PREWARM_LIVE));
-                }
+                };
+                if (liveStart && this.translateShared) this.prewarmTimer = setTimeout(prewarm, SHARED_QUIET_MS);
+                else if (liveStart) prewarm();
                 this.updateProgressAnimation();
-                const holdTime = this.overlayVisible ? this.dismissHoldTime : this.translateHoldTime;
+                const holdTime = this.holdTime();
                 logger.debug('Input', `Starting timeout for ${holdTime}ms`);
                 this.timeoutId = setTimeout(() => {
                     logger.debug('Input', `${modeName} timeout fired, leftTouched=${this.leftTouchpadTouched}, rightTouched=${this.rightTouchpadTouched}`);
@@ -822,6 +881,7 @@ export class Input {
                         this.lastActionTime = Date.now();
                         const actionType = this.overlayVisible ? ActionType.DISMISS : ActionType.TRANSLATE;
                         logger.info('Input', `Action triggered: ${ActionType[actionType]}`);
+                        this.presses.translateFired();
                         this.onButtonsPressedListeners.forEach(cb => cb(actionType));
                         this.stopProgressAnimation();
                         this.liveHoldPrewarmed = false;
@@ -870,17 +930,13 @@ export class Input {
         this.anyButtonPressedListeners.push(callback);
     }
 
-    onButtonDown(callback: (name: string) => void): void {
-        this.buttonDownListeners.push(callback);
+    // instant: the button is still down, and onActionUp follows
+    onAction(callback: (id: ActionId, instant: boolean) => void): void {
+        this.actionListeners.push(callback);
     }
 
-    offButtonDown(callback: (name: string) => void): void {
-        const idx = this.buttonDownListeners.indexOf(callback);
-        if (idx !== -1) this.buttonDownListeners.splice(idx, 1);
-    }
-
-    onButtonUp(callback: (name: string) => void): void {
-        this.buttonUpListeners.push(callback);
+    onActionUp(callback: (id: ActionId) => void): void {
+        this.actionUpListeners.push(callback);
     }
 
     onProgress(callback: (progressInfo: ProgressInfo) => void): void {

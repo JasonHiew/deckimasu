@@ -14,6 +14,8 @@ export interface Refusal {
     usedFor?: string;
     hint?: string;
     take?: () => void;
+    // Both can keep the button when this action is pressed another way.
+    share?: { label: string; use: () => void };
 }
 
 const CSS = `
@@ -120,6 +122,7 @@ export const HoldButtonModal: VFC<{
 
     const problem: Refusal | null = refusal ?? (phase === 'TIMEOUT' ? { text: 'Nothing detected' } : phase === 'ERROR' ? { text: 'Could not listen to the buttons' } : null);
     const take = problem?.take;
+    const share = problem?.share;
 
     return (
         <ModalRoot onCancel={closeModal} onEscKeypress={closeModal}>
@@ -135,8 +138,9 @@ export const HoldButtonModal: VFC<{
                                 {problem.hint && <div className="dt-hint">{problem.hint}</div>}
                             </div>
                             <Focusable className="dt-hold-acts" flow-children="horizontal">
-                                {take && <ActButton autoFocus preferred onActivate={() => { take(); finish(); }}>Use it here</ActButton>}
-                                <ActButton kind="quiet" autoFocus={!take} onActivate={begin}>{refusal ? 'Pick another' : 'Try again'}</ActButton>
+                                {share && <ActButton autoFocus preferred onActivate={() => { share.use(); finish(); }}>{share.label}</ActButton>}
+                                {take && <ActButton kind={share ? 'quiet' : undefined} autoFocus={!share} preferred={!share} onActivate={() => { take(); finish(); }}>Use it here</ActButton>}
+                                <ActButton kind="quiet" autoFocus={!take && !share} onActivate={begin}>{refusal ? 'Pick another' : 'Try again'}</ActButton>
                             </Focusable>
                         </>
                     ) : (

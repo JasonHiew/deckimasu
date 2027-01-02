@@ -4,12 +4,14 @@ import { Fragment, MouseEvent, ReactNode, VFC, useEffect, useLayoutEffect, useRe
 import { BsExclamationTriangleFill, BsEyeSlashFill, BsTranslate, BsXLg } from "react-icons/bs";
 import { CompositionRequest, UIComposition } from "./UIComposition";
 import type { ProgressInfo } from "./Input";
+import type { Press } from "./ButtonPresses";
+import { keyIcon } from "./KeyIcon";
 
 // Button names per action, empty when nothing is bound to it.
-export type ControlKeys = { toggle: string[]; retry: string[]; close: string[]; closeNeedsHold: boolean; hints: boolean };
+export type ControlKeys = { toggle: string[]; retry: string[]; pause: string[]; source: string[]; close: string[]; how: Partial<Record<'toggle' | 'retry' | 'pause' | 'source' | 'close', Press>>; hints: boolean };
 
 // What the overlay itself can do at the moment: its buttons, and the same for a tap.
-export type OverlayAction = { verb: string; keys: string[]; isToggle?: boolean; onTap?: () => void };
+export type OverlayAction = { verb: string; keys: string[]; how?: Press; isToggle?: boolean; onTap?: () => void };
 
 export type TabStatus =
     | { kind: 'busy'; text: string; fillMs: number }
@@ -19,7 +21,7 @@ export type TabStatus =
     // source: the labels show the text in the game's language.
     | { kind: 'translated'; frozen: boolean; failed: boolean; source?: boolean }
     | { kind: 'original'; frozen: boolean }
-    | { kind: 'live'; working: boolean }
+    | { kind: 'live'; working: boolean; source?: boolean }
     | { kind: 'live-starting' | 'live-original' };
 
 // The line around the screen in the colour of the current state.
@@ -127,16 +129,16 @@ export const KEY_TEXT: Record<string, string> = {
     DPAD_RIGHT: '→',
 };
 
-const hint = (names: string[], verb: string, { hold = false, lit = false, onTap }: { hold?: boolean; lit?: boolean; onTap?: () => void } = {}): ReactNode =>
+const hint = (names: string[], verb: string, { how, lit = false, onTap }: { how?: Press; lit?: boolean; onTap?: () => void } = {}): ReactNode =>
     (names.length > 0 || onTap) && (
         <span
             key={verb}
             className={['dt-tab-hint', lit && 'dt-tab-lit', onTap && 'dt-tab-tap'].filter(Boolean).join(' ')}
             onClick={onTap && ((e: MouseEvent) => { e.stopPropagation(); onTap(); })}
         >
-            {hold && <span className="dt-tab-hold">hold</span>}
+            {how && how !== 'press' && names.length > 0 && <span className="dt-tab-hold">{how === 'hold' ? 'hold' : how === 'double' ? '2×' : '3×'}</span>}
             {names.length > 0 && <span className="dt-tab-key">
-                {names.map((name, i) => <Fragment key={name}>{i > 0 && <span className="dt-tab-plus">+</span>}{KEY_TEXT[name] ?? name}</Fragment>)}
+                {names.map((name, i) => <Fragment key={name}>{i > 0 && <span className="dt-tab-plus">+</span>}{keyIcon(name) ?? KEY_TEXT[name] ?? name}</Fragment>)}
             </span>}
             {verb}
         </span>
@@ -386,18 +388,18 @@ type HeldButton = 'toggle' | 'close' | null;
 
 // The buttons that work in a state.
 const hintsOf = (status: TabStatus | null, keys: ControlKeys, actions: OverlayAction[], held: HeldButton): ReactNode[] => {
-    const toggle = (verb: string) => hint(keys.toggle, verb, { lit: held === 'toggle' });
-    const close = (verb: string) => hint(keys.close, verb, { hold: keys.closeNeedsHold, lit: held === 'close' });
-    const own = () => actions.map(a => hint(a.keys, a.verb, { lit: a.isToggle && held === 'toggle', onTap: a.onTap }));
+    const toggle = (verb: string) => hint(keys.toggle, verb, { how: keys.how.toggle, lit: held === 'toggle' });
+    const close = (verb: string) => hint(keys.close, verb, { how: keys.how.close, lit: held === 'close' });
+    const own = () => actions.map(a => hint(a.keys, a.verb, { how: a.how, lit: a.isToggle && held === 'toggle', onTap: a.onTap }));
     const all = (): ReactNode[] => {
         switch (status?.kind) {
             case 'translated':
             case 'original':
-                return [...own(), hint(keys.retry, 'Retry'), close('Close')];
+                return [...own(), hint(keys.retry, 'Retry', { how: keys.how.retry }), close('Close')];
             case 'picking':
                 return own();
             case 'live':
-                return [toggle('Hide'), close('Stop')];
+                return [hint(keys.pause, 'Look up', { how: keys.how.pause }), hint(keys.source, status.source ? 'Translation' : 'Original', { how: keys.how.source }), toggle('Hide'), close('Stop')];
             case 'live-original':
                 return [toggle('Show'), close('Stop')];
         }
@@ -444,6 +446,7 @@ const TAB_CSS = `
     .dt-tab-gone { visibility: hidden; }
     .dt-tab-hint { display: flex; align-items: center; gap: 4px; }
     .dt-tab-key { box-sizing: border-box; min-width: 13.33px; max-width: 110px; height: 13.33px; padding: 0 3px; border-radius: 4px; background: rgba(255, 255, 255, 0.24); font-weight: 700; line-height: 13.33px; letter-spacing: 0; text-align: center; overflow: hidden; text-overflow: ellipsis; }
+    .dt-tab-foot .dt-tab-key svg { position: static; z-index: auto; }
     .dt-tab-plus { margin: 0 1.2px; opacity: 0.75; }
     .dt-tab-hold { opacity: 0.8; }
     .dt-tab-lit .dt-tab-key { background: var(--dt-tab-back); color: var(--dt-tab-ink); }

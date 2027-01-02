@@ -1263,7 +1263,7 @@ class EvdevGamepadMonitor:
 
 
 class CustomBindingMonitor:
-    # One monitor for all custom bindings; each reports its own token (CUSTOM_SHORTCUT / CUSTOM_PAUSE / CUSTOM_TOGGLE / CUSTOM_RETRY).
+    # One monitor for all custom bindings; each reports its own token (CUSTOM_SHORTCUT / CUSTOM_PAUSE / CUSTOM_TOGGLE / CUSTOM_RETRY / CUSTOM_SOURCE).
     SCAN_INTERVAL = 1.0
 
     # The settings call both sides just Ctrl, Alt, Shift or Meta, so either one has to work.
@@ -2068,6 +2068,7 @@ class Plugin:
     _pause_custom_binding = None
     _toggle_custom_binding = None
     _retry_custom_binding = None
+    _source_custom_binding = None
     _calibrator = None
 
     # Provider system
@@ -2272,7 +2273,7 @@ class Plugin:
                 self._pause_game_on_overlay = value
             elif key == "quick_toggle_enabled":
                 self._quick_toggle_enabled = value
-            elif key in ("font_scale", "min_text_size", "overlay_controller_navigation"):
+            elif key in ("font_scale", "min_text_size", "live_source_text", "overlay_controller_navigation"):
                 pass  # frontend-only, just persist to settings file
             elif key in ("border_style", "tab_place"):
                 pass  # frontend-only, just persist to settings file
@@ -2354,7 +2355,12 @@ class Plugin:
                 self._retry_custom_binding = value
                 if self._custom_monitor:
                     self._custom_monitor.set_bindings(self._build_custom_bindings())
-            elif key in ("pause_button", "toggle_labels_button", "retry_button"):
+            elif key == "source_custom_binding":
+                self._source_custom_binding = value
+                if self._custom_monitor:
+                    self._custom_monitor.set_bindings(self._build_custom_bindings())
+            elif key in ("pause_button", "toggle_labels_button", "retry_button", "source_button",
+                         "translate_press", "toggle_press", "pause_press", "source_press", "retry_press"):
                 pass  # matched on the frontend; just needs to persist
             elif key == "translation_mode":
                 self._translation_mode = value
@@ -2441,6 +2447,13 @@ class Plugin:
                 "toggle_custom_binding": self._settings.get_setting("toggle_custom_binding", None),
                 "retry_button": self._settings.get_setting("retry_button", "none"),
                 "retry_custom_binding": self._settings.get_setting("retry_custom_binding", None),
+                "source_button": self._settings.get_setting("source_button", "none"),
+                "source_custom_binding": self._settings.get_setting("source_custom_binding", None),
+                "translate_press": self._settings.get_setting("translate_press", "hold"),
+                "toggle_press": self._settings.get_setting("toggle_press", "press"),
+                "pause_press": self._settings.get_setting("pause_press", "press"),
+                "source_press": self._settings.get_setting("source_press", "press"),
+                "retry_press": self._settings.get_setting("retry_press", "press"),
                 "translation_mode": self._settings.get_setting("translation_mode", "screenshot"),
                 "debug_mode": self._settings.get_setting("debug_mode", False),
                 "font_scale": self._settings.get_setting("font_scale", 1.0),
@@ -2462,6 +2475,7 @@ class Plugin:
                 "translation_cache_enabled": self._translation_cache_enabled,
                 "custom_binding": self._settings.get_setting("custom_binding", None),
                 "min_text_size": self._settings.get_setting("min_text_size", 0),
+                "live_source_text": self._settings.get_setting("live_source_text", "paused"),
                 "incognito": self._incognito,
                 "ntfy_server_url": self._settings.get_setting("ntfy_server_url", ""),
                 "ntfy_topic": self._settings.get_setting("ntfy_topic", ""),
@@ -4188,6 +4202,8 @@ class Plugin:
             bindings["CUSTOM_TOGGLE"] = self._toggle_custom_binding
         if isinstance(self._retry_custom_binding, dict):
             bindings["CUSTOM_RETRY"] = self._retry_custom_binding
+        if isinstance(self._source_custom_binding, dict):
+            bindings["CUSTOM_SOURCE"] = self._source_custom_binding
         return bindings
 
     def _merged_controller_buttons(self):
@@ -4500,6 +4516,7 @@ class Plugin:
             self._pause_custom_binding = self._settings.get_setting("pause_custom_binding", None)
             self._toggle_custom_binding = self._settings.get_setting("toggle_custom_binding", None)
             self._retry_custom_binding = self._settings.get_setting("retry_custom_binding", None)
+            self._source_custom_binding = self._settings.get_setting("source_custom_binding", None)
 
             os.makedirs(self._screenshotPath, exist_ok=True)
 

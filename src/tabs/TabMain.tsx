@@ -7,10 +7,11 @@ import { BsArrowRepeat, BsBookmarkStar, BsBroadcast, BsGearFill, BsKeyFill, BsPo
 import { SiKofi } from "react-icons/si";
 import showQrModal from "../showQrModal";
 import { SHORTCUT_LEARNED, useSettings } from "../SettingsContext";
-import { shortcutButtons } from "../Input";
+import { actionButtons, shortcutButtons } from "../Input";
+import { useBindings } from "./bindings";
 import { GameTranslatorLogic } from "../Translator";
 import { logger } from "../Logger";
-import { ActButton, DownloadRing, KeyCaps, PluginMark, SettingsLook, ToggleRow, useModeClass } from "./Rows";
+import { ActButton, DownloadRing, KeyCaps, KeyRow, PluginMark, SettingsLook, ToggleRow, pressName, useModeClass } from "./Rows";
 import { FromLanguageRow, ToLanguageRow, useLanguageRules } from "./LanguageRows";
 import { engineName, engineReady, hasProblem, missingFiles, missingKey, updateIsOut, useEngineStatus } from "./engines";
 import { askForKey } from "./KeyModal";
@@ -109,6 +110,7 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
     const [liveActive, setLiveActive] = useState<boolean>(logic.isLiveLoopActive());
     const { status } = useEngineStatus(settings, useQuickAccessVisible());
     useLanguageRules();
+    const { askSlot, clearSlot, pressOf } = useBindings();
 
     useEffect(() => {
         const cb = (active: boolean) => setLiveActive(active);
@@ -186,6 +188,26 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
                         <ActButton kind="square" icon={<BsGearFill size={18} />} onActivate={() => openSettings()} actionName="All settings" warn={hasProblem(settings, status)} news={updateIsOut(settings, status)} />
                     </Focusable>
                     <div className="dt-card" style={{ marginBottom: '12px' }}>
+                        {live && (
+                            <KeyRow
+                                label="Pause and look up"
+                                hint={settings.pauseButton === 'none' ? 'Or tap a label' : undefined}
+                                names={actionButtons(settings.pauseButton, settings.pauseCustomBinding)}
+                                onActivate={() => askSlot('pause')}
+                                onClear={() => clearSlot('pause')}
+                                {...pressOf('pause')}
+                            />
+                        )}
+                        {live && (
+                            <KeyRow
+                                label="Switch language"
+                                hint="Original text or translation"
+                                names={actionButtons(settings.sourceButton, settings.sourceCustomBinding)}
+                                onActivate={() => askSlot('source')}
+                                onClear={() => clearSlot('source')}
+                                {...pressOf('source')}
+                            />
+                        )}
                         <ToggleRow label="Incognito" hint={settings.incognito ? 'Forgotten when you turn this off' : undefined} checked={settings.incognito} onChange={(value) => updateSetting('incognito', value, 'Incognito')} />
                     </div>
                 </>
@@ -194,7 +216,7 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
             )}
 
             {tellsShortcut ? (
-                <div className="dt-tip">Hold <KeyCaps names={shortcutButtons(settings.inputMode, settings.customBinding)} /> to translate in-game</div>
+                <div className="dt-tip">{settings.translatePress === 'hold' ? 'Hold' : pressName(settings.translatePress)} <KeyCaps names={shortcutButtons(settings.inputMode, settings.customBinding)} /> to translate in-game</div>
             ) : (
                 !settings.hideKofi && <KofiButton />
             )}

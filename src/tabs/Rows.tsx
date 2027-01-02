@@ -5,6 +5,8 @@ import { CSSProperties, ReactNode, RefObject, VFC, useRef, useState } from "reac
 import { BsCaretLeftFill, BsCaretRightFill, BsChevronDown, BsChevronRight, BsXLg } from "react-icons/bs";
 import { Settings, useSettings } from "../SettingsContext";
 import { KEY_TEXT } from "../StatusTab";
+import { keyIcon } from "../KeyIcon";
+import type { Press } from "../ButtonPresses";
 
 // The typings of Focusable leave these two out. The first takes the focus without a press of A doing anything.
 export const FOCUSABLE: {} = { focusable: true };
@@ -65,6 +67,8 @@ const CSS = `
     .dt-pair { display: flex; }
     .dt-pair > .dt-row { flex: 1; }
     .dt-clear { flex: none; display: grid; place-items: center; width: 40px; color: #8b929a; cursor: pointer; }
+    .dt-press { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 5px; min-width: 66px; box-sizing: border-box; padding: 0 12px 0 4px; font-size: 13px; color: #929aa3; white-space: nowrap; cursor: pointer; }
+    .dt-press.dt-focus { background: #ffffff; color: var(--dt-ink); }
     .dt-clear.dt-focus { background: #ffffff; color: var(--dt-ink); }
     .dt-note.dt-focus { background: var(--dt-focus); }
     .dt-note { padding: 8px 12px 10px; font-size: 12px; line-height: 16px; color: #8b929a; }
@@ -84,7 +88,7 @@ const CSS = `
     .dt-part.dt-part-best { --dt-mode: #ffcf5c; }
     .dt-part > .dt-card { border-radius: 6.5px; background: none; }
     .dt-part > .dt-card > .dt-row:first-child, .dt-part > .dt-card > .dt-pair:first-child > .dt-row { padding-top: 19.5px; }
-    .dt-part > .dt-card > .dt-pair:first-child > .dt-clear { padding-top: 11.5px; }
+    .dt-part > .dt-card > .dt-pair:first-child > .dt-clear, .dt-part > .dt-card > .dt-pair:first-child > .dt-press { padding-top: 11.5px; }
     .dt-part-tab { position: relative; z-index: 1; width: fit-content; height: 18px; margin: -1.5px 0 -16.5px 10px; padding: 0 9px 1px; border-radius: 0 0 9px 9px; background: var(--dt-mode); color: #ffffff; font-size: 9.5px; line-height: 17px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
     .dt-menu-head { flex: none; box-sizing: border-box; height: 30px; padding: 8px 14px 0; background: #23262e; font-size: 12px; line-height: 16px; font-weight: 600; color: #8b929a; }
     .contextMenuItem + .dt-menu-head { border-top: 1px solid rgba(255, 255, 255, 0.07); }
@@ -396,21 +400,58 @@ const PadWord: VFC<{ text: string }> = ({ text }) => {
     return how ? <>{how[1]} <em>{how[2]}</em></> : <>{text}</>;
 };
 
+const keyNames = (names: string[]): string => names.map(keyName).join(' + ');
+
 export const KeyCaps: VFC<{ names: string[]; off?: boolean }> = ({ names, off }) => names.length === 0 ? <span>None</span> : (
     <div className={`dt-key ${off ? 'dt-disabled' : ''}`}>
-        {names.map((name, i) => <span key={name}>{i > 0 && <i>+</i>}<PadWord text={keyName(name)} /></span>)}
+        {names.map((name, i) => <span key={name}>{i > 0 && <i>+</i>}{keyIcon(name) ?? <PadWord text={keyName(name)} />}</span>)}
     </div>
 );
 
-export const KeyRow: VFC<RowProps & { names: string[]; onActivate: () => void; onClear?: () => void }> = ({ names, onActivate, onClear, ...text }) => {
+const PRESS_NAMES: { press: Press; label: string; short: string }[] = [
+    { press: 'press', label: 'Single press', short: 'Press' },
+    { press: 'double', label: 'Double press', short: 'Double' },
+    { press: 'triple', label: 'Triple press', short: 'Triple' },
+    { press: 'hold', label: 'Hold', short: 'Hold' },
+];
+export const pressName = (press: Press): string => PRESS_NAMES.find(p => p.press === press)!.label;
+
+// An action, its button, and beside that how the button is pressed. Without onPress it has only the one way.
+export const KeyRow: VFC<RowProps & {
+    names: string[];
+    onActivate: () => void;
+    onClear?: () => void;
+    press?: Press;
+    // What another press would take over from: the action that has it on the same button now
+    usedBy?: (press: Press) => string | undefined;
+    onPress?: (press: Press) => void;
+}> = ({ names, onActivate, onClear, press = 'press', usedBy, onPress, ...text }) => {
     const row = useRef<HTMLDivElement>(null);
+    const chip = useRef<HTMLDivElement>(null);
+    const open = () => showContextMenu(
+        <Menu label={`${keyNames(names)}: how to press it`}>
+            {PRESS_NAMES.map(p => {
+                const other = p.press === press ? undefined : usedBy?.(p.press);
+                return <MenuItem key={p.press} selected={p.press === press} onSelected={() => onPress?.(p.press)}>{p.label}{other && ` (swap with ${other})`}</MenuItem>;
+            })}
+            {/* The chip goes away with the button, so the focus moves off it first. */}
+            {onClear && <MenuItem key="clear" onSelected={() => { row.current?.focus(); onClear(); }}>Remove the button</MenuItem>}
+        </Menu>,
+        chip.current ?? window,
+        { bOverlapHorizontal: true, bFitToWindow: true },
+    );
     return (
         <Focusable className="dt-pair" flow-children="horizontal">
             <Focusable ref={row} className="dt-row" focusClassName="dt-focus" noFocusRing onActivate={onActivate} onOKActionDescription="Change">
                 <Label {...text} />
                 <div className="dt-value"><KeyCaps names={names} /></div>
             </Focusable>
-            {onClear && names.length > 0 && (
+            {onPress && names.length > 0 && (
+                <Focusable ref={chip} className="dt-press" focusClassName="dt-focus" noFocusRing onActivate={open} onOKActionDescription="How to press it">
+                    {PRESS_NAMES.find(p => p.press === press)!.short}<BsChevronDown size={10} />
+                </Focusable>
+            )}
+            {onClear && !onPress && names.length > 0 && (
                 // The cross goes away with the button, so the focus moves off it first.
                 <Focusable className="dt-clear" focusClassName="dt-focus" noFocusRing onActivate={() => { row.current?.focus(); onClear(); }} onOKActionDescription="Clear">
                     <BsXLg size={11} />
