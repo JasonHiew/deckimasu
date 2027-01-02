@@ -21,6 +21,7 @@ const COVERED_SHARE = 0.8;
 // In a frame as wide as the Deck's screen.
 const SAME_PLACE_PX = 6;
 const BOX_WOBBLE = 0.2;
+const SLID_OVERLAP = 0.15;
 const MATURE_LABEL_MS = 1000;
 // Empty reads in a row a label survives: the helper never saw its text / its pixels changed / they did not.
 const UNSEEN_MISSES = 2;
@@ -424,6 +425,14 @@ function boxWentElsewhere(a: Rect, b: Rect, within: number): boolean {
         || resized(a.right - a.left, b.right - b.left) || resized(a.bottom - a.top, b.bottom - b.top);
 }
 
+// The place of a label whose text moved. The first read of new text often catches the game's window while it still slides in.
+// A box of about the same size then only moves, because its few pixels of wobble would set the translation in another size.
+function movedBox(a: Rect, b: Rect, within: number): { rect: Rect; slid: boolean } {
+    const x = (b.left + b.right - a.left - a.right) / 2, y = (b.top + b.bottom - a.top - a.bottom) / 2;
+    const slid = { left: a.left + x, right: a.right + x, top: a.top + y, bottom: a.bottom + y };
+    return samePlace(slid, b, within / 2) ? { rect: slid, slid: true } : { rect: b, slid: false };
+}
+
 // true: the label's strokes are gone, false: still there, null: nobody can tell.
 export function labelTextGone(r: TranslatedRegion, ink: LabelPercents | null): boolean | null {
     if (!ink || r.liveId === undefined || r.adrift) return null;
@@ -499,7 +508,9 @@ export function reconcileLiveRegions(input: ReconcileInput) {
             const p = prev[i];
             if (!p.translatedText || p.carried) continue;
             const overlap = Math.max(rectIoU(p.rect, n.rect), rectIoU(wholeRegion(p).rect, wholeRegion(n).rect));
-            if (overlap < 0.5 && !(p.adrift && near(p.rect, n.rect))) continue;
+            // A low box covers little of its old place after a small move, so the very same text counts from less on.
+            const slid = overlap >= SLID_OVERLAP && normalizeForMatch(p.text) === normalizeForMatch(n.text);
+            if (overlap < 0.5 && !slid && !(p.adrift && near(p.rect, n.rect))) continue;
             if (!sameText(body(p.text), body(n.text)) && !holdsBoth(n, p) && !holdsBoth(p, n) && !ticked(p, n.text) && !edged(p, n.text)) continue;
             const score = overlap + textSimilarity(body(p.text), body(n.text));
             if (score > bestScore) {
@@ -563,13 +574,16 @@ export function reconcileLiveRegions(input: ReconcileInput) {
         restored++;
         // A box that shrank off the key beside the text leaves the key's letter behind.
         const bare = moved && p.text !== n.text ? givesUp(p, n) : null;
+        // With a part of the text given up or a number changed, the box holds other text.
+        const place = moved && !bare && !learned && !edge && !tick ? movedBox(p.rect, n.rect, within) : { rect: n.rect, slid: false };
         const taken = {
             ...(bare ?? p),
-            rect: moved ? n.rect : p.rect,
-            letters: moved ? n.letters : p.letters,
+            rect: moved ? place.rect : p.rect,
+            letters: moved && !place.slid ? n.letters : p.letters,
             before: moved ? thingAfterMove(p, n, 'before') : p.before,
             after: moved ? thingAfterMove(p, n, 'after') : p.after,
             liveId: n.liveId,
+            labelKey: p.labelKey ?? p.liveId,
             tracked: isTracked(n.liveId, ink),
             pending: false,
             lost: false,

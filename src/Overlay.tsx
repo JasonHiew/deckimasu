@@ -864,6 +864,9 @@ export const TranslatedTextOverlay: VFC<{
     const shotReader = useRef<ShotReader | null>(null);
     const tooLong = useRef<TranslatedRegion[]>([]);
     tooLong.current = [];
+    // What each Live label said at the last drawing
+    const drawnTexts = useRef<Map<number | undefined, string>>(new Map());
+    useEffect(() => { drawnTexts.current = new Map(liveMode ? regions.filter(r => r.liveId !== undefined && !r.pending && !r.lost).map(r => [r.labelKey ?? r.liveId, r.translatedText]) : []); });
     useEffect(() => { if (tooLong.current.length) onTooLong?.(tooLong.current); });
     const spotsMade = useRef<{ backdrop: Backdrop | null; spots: Map<string, LabelSpot | null> }>({ backdrop: null, spots: new Map() });
     const [, setFontEpoch] = useState(0);
@@ -1753,7 +1756,8 @@ export const TranslatedTextOverlay: VFC<{
                                         whiteSpace: "nowrap",
 
                                         opacity: labelsStale ? 0.55 : 1,
-                                        transition: "opacity 0.15s ease",
+                                        // A label that a later read moves glides there instead of jumping, but a new translation starts at its own place
+                                        transition: liveMode && drawnTexts.current.get(region.labelKey ?? region.liveId) === region.translatedText ? "opacity 0.15s ease, left 0.15s ease-out, top 0.15s ease-out" : "opacity 0.15s ease",
 
                                         animation: liveMode ? "fadeInLabel 0.12s ease-out forwards" : "fadeInTranslation 0.2s ease-out forwards"
                                     }}
