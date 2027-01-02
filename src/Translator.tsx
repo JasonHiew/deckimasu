@@ -243,6 +243,9 @@ export class GameTranslatorLogic {
                 if (this.assignedButtons().includes(button.toUpperCase())) return;
                 // R1 goes back to the game once another button switches the text.
                 if (button === 'r1' && this.sourceButton !== 'none') return;
+            } else if (this.pauseButton === button.toUpperCase()) {
+                // It closes the dictionary, so it must not move in it as well.
+                return;
             }
             this.imageState.emitNav(button);
         });
@@ -612,6 +615,13 @@ export class GameTranslatorLogic {
         this.releaseGame('selection');
     }
 
+    // Closes the dictionary and, where the game was stopped to pick words, lets it go on.
+    private leaveLookup = (): void => {
+        if (this.selectionModeActive) this.exitSelectionMode();
+        // Opened straight from the overlay, nothing was stopped for it, so only the dictionary closes.
+        else this.notifySelectionModeListeners();
+    }
+
     setPauseButton = (name: string): void => {
         this.pauseButton = name || 'none';
         this.syncAssignedButtons();
@@ -659,8 +669,12 @@ export class GameTranslatorLogic {
     }
 
     private handleAction = (id: ActionId, instant: boolean): void => {
-        // While the dictionary is open its own buttons are in use.
-        if (!this.enabled || this.imageState.isLookupOpen()) return;
+        if (!this.enabled) return;
+        if (this.imageState.isLookupOpen()) {
+            // While the dictionary is open its own buttons are in use. Only the one for picking words still works: it closes everything.
+            if (id === 'pause') this.leaveLookup();
+            return;
+        }
         switch (id) {
             case 'pause':
                 this.toggleSelectionMode();
