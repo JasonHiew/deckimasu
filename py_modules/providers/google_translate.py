@@ -7,8 +7,8 @@ from typing import List
 
 import requests
 
-from .base import TranslationProvider, ProviderType, NetworkError, ApiKeyError, RateLimitError, classify_google_error
-from .wrapped_lines import join_wrapped_lines
+from .base import TranslationProvider, ProviderType, NetworkError, ApiKeyError, RateLimitError, classify_google_error, google_key_header, google_post
+from .translation_postprocess import join_wrapped
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +20,7 @@ class GoogleTranslateProvider(TranslationProvider):
 
     SUPPORTED_LANGUAGES = [
         'auto', 'en', 'ja', 'zh-CN', 'zh-TW', 'ko', 'de', 'fr', 'es', 'it',
-        'pt', 'ru', 'ar', 'nl', 'no', 'pl', 'tr', 'uk', 'hi', 'el', 'th', 'vi', 'fi', 'id', 'ro', 'bg', 'hr',
+        'pt', 'ru', 'ar', 'he', 'nl', 'no', 'pl', 'tr', 'uk', 'hi', 'el', 'th', 'vi', 'fi', 'id', 'ro', 'bg', 'hr', 'bs',
         'cs', 'hu', 'sv', 'da'
     ]
 
@@ -110,10 +110,8 @@ class GoogleTranslateProvider(TranslationProvider):
             return translated
 
         try:
-            url = f"{self._endpoint}?key={self._api_key}"
-
             request_data = {
-                "q": [join_wrapped_lines(t) for t in texts],
+                "q": [join_wrapped(t) for t in texts],
                 "target": target_lang,
                 "format": "text"
             }
@@ -123,7 +121,7 @@ class GoogleTranslateProvider(TranslationProvider):
                 request_data["source"] = source_lang
 
             def do_request():
-                return requests.post(url, json=request_data, timeout=10.0)
+                return google_post(self._endpoint, request_data, self._api_key)
 
             logger.debug(f"Translating {len(texts)} texts: {source_lang} -> {target_lang}")
             response = await asyncio.to_thread(do_request)
@@ -171,9 +169,9 @@ class GoogleTranslateProvider(TranslationProvider):
             return False, "API key required"
 
         def _probe():
-            url = f"{self._endpoint}/languages?key={self._api_key}"
+            url = f"{self._endpoint}/languages"
             try:
-                resp = requests.get(url, timeout=4)
+                resp = requests.get(url, headers=google_key_header(self._api_key), timeout=4)
             except (requests.ConnectionError, requests.Timeout):
                 return False, "Network unreachable"
             except Exception as e:

@@ -6,17 +6,30 @@ import { getWebFontsForLanguage, isWebFont, loadGoogleFont, preloadWebFontList }
 
 export const DEFAULT_TRANSLATED_FONT_FAMILY = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 
-export type FontStyleOption = 'normal' | 'bold' | 'italic' | 'bolditalic';
+export type FontStyleOption = 'auto' | 'normal' | 'bold' | 'italic' | 'bolditalic';
 
 const FONT_STYLE_CSS: Record<FontStyleOption, { fontWeight: string; fontStyle: string }> = {
+    auto:       { fontWeight: '400', fontStyle: 'normal' },
     normal:     { fontWeight: '400', fontStyle: 'normal' },
     bold:       { fontWeight: '700', fontStyle: 'normal' },
     italic:     { fontWeight: '400', fontStyle: 'italic' },
     bolditalic: { fontWeight: '700', fontStyle: 'italic' },
 };
 
-export function resolveFontStyleCSS(style: FontStyleOption) {
-    return FONT_STYLE_CSS[style] || FONT_STYLE_CSS.normal;
+// Steam's own font has Latin letters only, and a word set in two fonts looks broken. Noto Sans comes with SteamOS and looks closest to it.
+const AUTO_FONTS: [string, RegExp][] = [
+    ['Motiva Sans', /^(en|de|fr|es|it|pt|nl|pl|cs|hr|bs|da|fi|hu|id|no|ro|sv|tr|vi)$/],
+    ['Noto Sans', /^(ru|uk|bg|el)$/],
+];
+
+/** The font for a language while the user has chosen none, empty for the system default. Labels use it at medium weight. */
+export function autoFont(selectedFontFamily: string, targetLanguage: string): string {
+    return selectedFontFamily?.trim() ? '' : AUTO_FONTS.find(([, languages]) => languages.test(targetLanguage))?.[0] ?? '';
+}
+
+export function resolveFontStyleCSS(style: FontStyleOption, mediumWeight = false) {
+    const css = FONT_STYLE_CSS[style] || FONT_STYLE_CSS.normal;
+    return mediumWeight && css.fontWeight === '400' ? { ...css, fontWeight: '500' } : css;
 }
 
 export function quoteFontName(fontName: string): string {
@@ -103,10 +116,9 @@ export function cleanupFontFaces(): void {
 }
 
 /** Build the CSS font-family string. Pure — no side-effects. */
-export function buildTranslatedFontFamily(selectedFontFamily: string): string {
-    const normalizedSelection = selectedFontFamily?.trim();
-    if (!normalizedSelection) return DEFAULT_TRANSLATED_FONT_FAMILY;
-    return `${quoteFontName(normalizedSelection)}, ${DEFAULT_TRANSLATED_FONT_FAMILY}`;
+export function buildTranslatedFontFamily(selectedFontFamily: string, targetLanguage = ''): string {
+    const font = selectedFontFamily?.trim() || autoFont(selectedFontFamily, targetLanguage);
+    return font ? `${quoteFontName(font)}, ${DEFAULT_TRANSLATED_FONT_FAMILY}` : DEFAULT_TRANSLATED_FONT_FAMILY;
 }
 
 /** Ensure the selected font is loaded (network / DOM injection). Fire-and-forget. */
@@ -168,7 +180,7 @@ export function useFontOptions(selectedFontFamily: string, targetLanguage: strin
             );
 
         const options: DropdownOption[] = [
-            { label: "Auto (System Default)", data: "" },
+            { label: `Auto (${autoFont('', targetLanguage) || 'System Default'})`, data: "" },
         ];
 
         if (selectedFontFamily && !localSet.has(selectedFontFamily) && !webOnly.includes(selectedFontFamily) && !allDyslexiaSet.has(selectedFontFamily)) {
@@ -198,7 +210,7 @@ export function useFontOptions(selectedFontFamily: string, targetLanguage: strin
         }
 
         return options;
-    }, [availableFonts, selectedFontFamily, webFonts, dyslexiaFonts, allDyslexiaFonts, unavailableDyslexiaFonts]);
+    }, [availableFonts, selectedFontFamily, targetLanguage, webFonts, dyslexiaFonts, allDyslexiaFonts, unavailableDyslexiaFonts]);
 
     // Reset font to Auto when target language changes and current font is not in the new list
     const prevLangRef = useRef(targetLanguage);
@@ -220,14 +232,7 @@ export function useFontOptions(selectedFontFamily: string, targetLanguage: strin
         }
     }, [targetLanguage]);
 
-    const fontDescription = useMemo(() => {
-        const webCount = webFonts.filter(f => !availableFonts.includes(f)).length;
-        return `${availableFonts.length} local + ${webCount} web`
-            + (dyslexiaFonts.length > 0 ? ` + ${dyslexiaFonts.length} dyslexia` : '')
-            + ' fonts';
-    }, [availableFonts, webFonts, dyslexiaFonts]);
-
-    return { availableFonts, webFonts, dyslexiaFonts, unavailableDyslexiaFonts, fontOptions, fontDescription, preloadWebFonts };
+    return { availableFonts, webFonts, dyslexiaFonts, unavailableDyslexiaFonts, fontOptions, preloadWebFonts };
 }
 
 export function isRemoteFont(fontName: string): boolean {

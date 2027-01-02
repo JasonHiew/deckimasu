@@ -11,7 +11,8 @@ import threading
 import time
 from typing import List, Optional
 
-from .base import OCRProvider, ProviderType, TextRegion, read_worker_line
+from .base import OCRProvider, ProviderType, TextRegion, EngineHungError, lower_priority, read_worker_answer
+from .ocr_text_filter import language_scripts
 from . import python_runtime
 from .idle import IdleTimer
 
@@ -34,6 +35,9 @@ _WORKER_ENV_STRIP = (
 )
 
 
+_LIGHT_MODEL_SCRIPTS = frozenset({"latin", "cyrillic"})
+
+
 class ChromeScreenAIProvider(OCRProvider):
     """OCR provider backed by libchromescreenai.so. Oneshot subprocess by
     default; persistent worker is opt-in for lower per-call latency."""
@@ -41,8 +45,8 @@ class ChromeScreenAIProvider(OCRProvider):
     # Engine auto-detects across 77+ scripts; we just advertise what the
     # rest of the plugin supports plus 'auto'.
     SUPPORTED_LANGUAGES = [
-        'auto', 'ar', 'bg', 'zh-CN', 'zh-TW', 'hr', 'cs', 'da', 'nl', 'no', 'en',
-        'fi', 'fr', 'de', 'el', 'hi', 'hu', 'it', 'ja', 'ko', 'pl', 'pt',
+        'auto', 'ar', 'bs', 'bg', 'zh-CN', 'zh-TW', 'hr', 'cs', 'da', 'nl', 'no', 'en',
+        'fi', 'fr', 'de', 'el', 'hi', 'hu', 'id', 'it', 'ja', 'ko', 'pl', 'pt',
         'ro', 'ru', 'es', 'sv', 'th', 'tr', 'uk', 'vi',
     ]
 
@@ -66,9 +70,12 @@ class ChromeScreenAIProvider(OCRProvider):
         self._python_path: Optional[str] = None
 
         self._persistent_mode = False
+        self._low_priority = False
+        self._light_mode = False
+        self._light_wanted = False
         self._worker_proc: Optional[subprocess.Popen] = None
         self._worker_lock = threading.Lock()
-        # One recognition at a time: they share the temp file and the worker
+        # One recognition at a time: the worker is set up for one language
         self._request_lock = threading.Lock()
         self._idle = IdleTimer(WORKER_IDLE_TIMEOUT, self.stop_worker, "Chrome Screen AI worker")
 
@@ -160,16 +167,25 @@ class ChromeScreenAIProvider(OCRProvider):
     def get_init_error(self) -> Optional[str]:
         return self._init_error
 
-    def set_persistent_mode(self, enabled: bool) -> None:
-        enabled = bool(enabled)
-        if enabled == self._persistent_mode:
-            return
-        self._persistent_mode = enabled
-        logger.info(f"Chrome Screen AI persistent mode: {enabled}")
-        if enabled:
-            threading.Thread(target=self._warmup_worker, daemon=True).start()
-        else:
+    def set_low_priority(self, enabled: bool) -> None:
+        if enabled != self._low_priority:
+            self._low_priority = enabled
             self.stop_worker()
+
+    def set_persistent_mode(self, enabled: bool) -> None:
+        """Returns once the worker is loaded or gone, so it belongs in a thread."""
+        enabled = bool(enabled)
+        if enabled != self._persistent_mode:
+            logger.info(f"Chrome Screen AI persistent mode: {enabled}")
+            self._persistent_mode = enabled
+            if not enabled:
+                self.stop_worker()
+        # A worker that died or had no files yet gets its next chance here.
+        if enabled:
+            try:
+                self.start_worker()
+            except EngineHungError as e:
+                logger.error(f"{e} while loading")
 
     def _warmup_worker(self) -> None:
         if self._persistent_mode:
@@ -254,19 +270,22 @@ class ChromeScreenAIProvider(OCRProvider):
                 self._worker_proc = None
                 return False
 
+            if self._low_priority:
+                lower_priority(self._worker_proc)
             self._start_stderr_drainer(self._worker_proc)
 
             init_msg = {
                 "type": "init",
                 "model_dir": self._model_dir,
                 "min_confidence": self._min_confidence,
+                "light": self._light_mode,
                 "scripts": self._scripts,
             }
             start = time.time()
             try:
                 self._worker_proc.stdin.write((json.dumps(init_msg) + "\n").encode())
                 self._worker_proc.stdin.flush()
-                ready_line = read_worker_line(self._worker_proc.stdout, OCR_TIMEOUT_SECONDS)
+                ready_line = read_worker_answer(self._worker_proc, "Chrome Screen AI")
                 if not ready_line:
                     logger.error("Chrome Screen AI worker died before ready response")
                     self._kill_worker_unlocked()
@@ -276,6 +295,9 @@ class ChromeScreenAIProvider(OCRProvider):
                     logger.error(f"Chrome Screen AI worker init error: {ready['error']}")
                     self._kill_worker_unlocked()
                     return False
+            except EngineHungError:
+                self._kill_worker_unlocked()
+                raise
             except Exception as e:
                 logger.error(f"Chrome Screen AI worker init failed: {e}")
                 self._kill_worker_unlocked()
@@ -329,50 +351,77 @@ class ChromeScreenAIProvider(OCRProvider):
                 pass
         logger.debug("Chrome Screen AI worker stopped")
 
-    async def recognize(self, image_data: bytes, language: str = "auto") -> List[TextRegion]:
-        # Takes from a fraction of a second to many seconds. On the event loop it
-        # would hold up every other call, button polling included.
-        return await asyncio.to_thread(self._recognize_sync, image_data, language)
+    # Chromium's smaller/faster OCR model for live translation
+    def set_light_mode(self, enabled: bool) -> None:
+        self._light_wanted = bool(enabled)
+        if not self._light_wanted:
+            self._apply_light(False)
 
-    def _recognize_sync(self, image_data: bytes, language: str) -> List[TextRegion]:
-        with self._request_lock:
-            return self._recognize_locked(image_data, language)
+    def _apply_light(self, enabled: bool) -> None:
+        with self._worker_lock:
+            if self._light_mode == enabled:
+                return
+            self._light_mode = enabled
+            logger.info(f"Chrome Screen AI light mode: {enabled}")
+            if self._worker_proc is None or self._worker_proc.poll() is not None:
+                return
+            try:
+                self._worker_proc.stdin.write(
+                    (json.dumps({"type": "set_light", "light": enabled}) + "\n").encode())
+                self._worker_proc.stdin.flush()
+                response_line = read_worker_answer(self._worker_proc, "Chrome Screen AI")
+                if not response_line or json.loads(response_line.decode().strip()).get("error"):
+                    logger.warning("set_light failed, restarting worker on next request")
+                    self._kill_worker_unlocked()
+            except Exception as e:
+                logger.warning(f"set_light I/O error: {e}")
+                self._kill_worker_unlocked()
 
-    def _recognize_locked(self, image_data: bytes, language: str) -> List[TextRegion]:
+    async def recognize(self, image_data: bytes, language: str = "auto", source_path: str = None) -> List[TextRegion]:
         if not self._check_availability():
             logger.error(f"Chrome Screen AI not available: {self._init_error}")
             return []
 
-        scripts = self.scripts_for_language(language)
-        if scripts != self._scripts:
-            self._scripts = scripts
-            # The worker was set up for another language; the next call starts a fresh one
-            if self._is_worker_alive() and self._worker_scripts != scripts:
-                self.stop_worker()
-
         if self._persistent_mode:
-            result = self._recognize_via_worker(image_data)
+            # The light model turns every other script into Latin lookalikes.
+            scripts = language_scripts(language)
+            light = self._light_wanted and scripts is not None and scripts <= _LIGHT_MODEL_SCRIPTS
+            # In a thread, because the plugin answers no other call while its loop waits for a read.
+            result = await asyncio.to_thread(self._recognize_via_worker, image_data, source_path, language, light)
             if result is not None:
                 return result
             logger.warning("Chrome Screen AI worker unavailable, falling back to oneshot")
 
-        return self._recognize_oneshot(image_data)
+        return await asyncio.to_thread(self._recognize_oneshot, image_data, language)
 
-    def _recognize_via_worker(self, image_data: bytes) -> Optional[List[TextRegion]]:
+    def set_language(self, language: str) -> None:
+        """Limits the recognizers to the scripts of this language, from the next start of the worker on."""
+        self._scripts = self.scripts_for_language(language)
+
+    def _recognize_via_worker(self, image_data: bytes, source_path: str = None, language: str = "auto", light: bool = False) -> Optional[List[TextRegion]]:
+        with self._request_lock:
+            self.set_language(language)
+            # The worker was set up for another language; a fresh one is started below
+            if self._is_worker_alive() and self._worker_scripts != self._scripts:
+                self.stop_worker()
+            return self._ask_worker(image_data, source_path, language, light)
+
+    def _ask_worker(self, image_data: bytes, source_path: Optional[str], language: str, light: bool) -> Optional[List[TextRegion]]:
+        self._apply_light(light)
         if not self._is_worker_alive():
             if not self.start_worker():
                 return None
         self._idle.touch()
 
-        temp_path = os.path.join(
-            tempfile.gettempdir(),
-            f"chromescreenai_input_{os.getpid()}.png",
-        )
+        use_source = bool(source_path) and os.path.exists(source_path)
+        temp_path = source_path if use_source else None
         try:
-            with open(temp_path, 'wb') as f:
-                f.write(image_data)
+            if not use_source:
+                fd, temp_path = tempfile.mkstemp(prefix="chromescreenai_input_", suffix=".png")
+                with os.fdopen(fd, 'wb') as f:
+                    f.write(image_data)
 
-            request = {"type": "recognize", "image_path": temp_path}
+            request = {"type": "recognize", "image_path": temp_path, "language": language}
             start = time.time()
             with self._worker_lock:
                 if self._worker_proc is None or self._worker_proc.poll() is not None:
@@ -380,7 +429,10 @@ class ChromeScreenAIProvider(OCRProvider):
                 try:
                     self._worker_proc.stdin.write((json.dumps(request) + "\n").encode())
                     self._worker_proc.stdin.flush()
-                    response_line = read_worker_line(self._worker_proc.stdout, OCR_TIMEOUT_SECONDS)
+                    response_line = read_worker_answer(self._worker_proc, "Chrome Screen AI")
+                except EngineHungError:
+                    self._kill_worker_unlocked()
+                    raise
                 except Exception as e:
                     logger.error(f"Chrome Screen AI worker I/O error: {e}")
                     self._kill_worker_unlocked()
@@ -410,25 +462,28 @@ class ChromeScreenAIProvider(OCRProvider):
                     rect=r["rect"],
                     confidence=r["confidence"],
                     is_dialog=r.get("is_dialog", False),
+                    angle=r.get("angle"),
+                    block=r.get("block"),
+                    before=r.get("before"),
+                    after=r.get("after"),
+                    inks=r.get("inks"),
+                    letters=r.get("letters"),
                 ))
             logger.debug(f"Chrome Screen AI (worker): {len(regions)} regions in {elapsed:.2f}s")
             return regions
         finally:
             try:
-                if os.path.exists(temp_path):
+                if not use_source and temp_path and os.path.exists(temp_path):
                     os.remove(temp_path)
             except Exception:
                 pass
 
-    def _recognize_oneshot(self, image_data: bytes) -> List[TextRegion]:
+    def _recognize_oneshot(self, image_data: bytes, language: str = "auto") -> List[TextRegion]:
         temp_path = None
         try:
             start = time.time()
-            temp_path = os.path.join(
-                tempfile.gettempdir(),
-                f"chromescreenai_input_{os.getpid()}.png",
-            )
-            with open(temp_path, 'wb') as f:
+            fd, temp_path = tempfile.mkstemp(prefix="chromescreenai_input_", suffix=".png")
+            with os.fdopen(fd, 'wb') as f:
                 f.write(image_data)
 
             env = os.environ.copy()
@@ -445,8 +500,8 @@ class ChromeScreenAIProvider(OCRProvider):
 
             cmd = [
                 self._python_path, '-S', self._subprocess_script,
-                temp_path, self._model_dir, str(self._min_confidence),
-                ",".join(self._scripts or []),
+                temp_path, self._model_dir, str(self._min_confidence), language,
+                ",".join(self.scripts_for_language(language) or []),
             ]
             result = subprocess.run(
                 cmd, capture_output=True, text=True,
@@ -479,13 +534,19 @@ class ChromeScreenAIProvider(OCRProvider):
                     rect=r["rect"],
                     confidence=r["confidence"],
                     is_dialog=r.get("is_dialog", False),
+                    angle=r.get("angle"),
+                    block=r.get("block"),
+                    before=r.get("before"),
+                    after=r.get("after"),
+                    inks=r.get("inks"),
+                    letters=r.get("letters"),
                 ))
             logger.debug(f"Chrome Screen AI: {len(regions)} regions in {elapsed:.2f}s")
             return regions
 
         except subprocess.TimeoutExpired:
             logger.error(f"Chrome Screen AI: timed out after {OCR_TIMEOUT_SECONDS}s")
-            return []
+            raise EngineHungError("Chrome Screen AI")
         except Exception as e:
             logger.error(f"Chrome Screen AI error: {e}", exc_info=True)
             return []

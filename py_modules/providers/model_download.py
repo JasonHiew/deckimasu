@@ -3,6 +3,7 @@
 # continues where it stopped: these files are up to 1.4 GB, and a Deck going to
 # sleep or weak Wi-Fi used to mean starting over.
 
+import hashlib
 import os
 import time
 
@@ -16,10 +17,11 @@ class DownloadError(Exception):
         self.status = status  # HTTP status, when the server answered
 
 
-def download_file(url, dest, on_bytes, is_cancelled, timeout=30):
+def download_file(url, dest, on_bytes, is_cancelled, timeout=30, on_total=None):
     """
     on_bytes(n) is called as bytes arrive, with a negative n when the server
-    cannot continue and the file starts over. Raises DownloadError.
+    cannot continue and the file starts over, and on_total(n) with the size of
+    the whole file once it is known. Raises DownloadError.
     """
     import requests
 
@@ -55,6 +57,8 @@ def download_file(url, dest, on_bytes, is_cancelled, timeout=30):
                             continue
                     if not have:
                         total = size
+                        if on_total:
+                            on_total(total)
                     for chunk in resp.iter_content(chunk_size=1024 * 256):
                         if is_cancelled():
                             raise DownloadError("Download cancelled")
@@ -70,3 +74,13 @@ def download_file(url, dest, on_bytes, is_cancelled, timeout=30):
                         raise DownloadError("Download timed out. Check internet connection.") from e
                     raise DownloadError("Cannot reach the download server. Check internet connection.") from e
                 time.sleep(RETRY_DELAY)
+
+
+def check_file(path, digest, algorithm="sha256"):
+    """Raises DownloadError when the file is not the one with this digest."""
+    found = hashlib.new(algorithm)
+    with open(path, "rb") as f:
+        while chunk := f.read(1024 * 1024):
+            found.update(chunk)
+    if found.hexdigest() != digest:
+        raise DownloadError(f"The downloaded file is damaged. {os.path.basename(path)} has {algorithm.upper()} {found.hexdigest()}")

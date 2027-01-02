@@ -1,12 +1,19 @@
 # providers/base.py
 # Abstract base classes for OCR and Translation providers
 
+import logging
+import os
+import re
 import select
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import List, Dict, Tuple, Optional
 from enum import Enum
-import re
+from urllib.parse import quote
+
+import requests
+
+logger = logging.getLogger(__name__)
 
 
 class NetworkError(Exception):
@@ -22,6 +29,59 @@ class ApiKeyError(Exception):
 class RateLimitError(Exception):
     """Raised when API rate limit is exceeded."""
     pass
+
+
+class ModelGoneError(Exception):
+    """Raised when the chosen online model was shut down."""
+    pass
+
+
+class EngineHungError(Exception):
+    """Raised when a local engine does not answer in time."""
+
+    def __init__(self, engine: str):
+        super().__init__(f"{engine} stopped responding")
+
+
+# Far above any normal load or read, so a slow engine is not taken for a hung one.
+WORKER_ANSWER_LIMIT_S = 30
+
+
+def read_worker_answer(proc, engine: str) -> bytes:
+    """Kills the worker and raises EngineHungError when no answer comes in time."""
+    ready, _, _ = select.select([proc.stdout], [], [], WORKER_ANSWER_LIMIT_S)
+    if not ready:
+        proc.kill()
+        raise EngineHungError(engine)
+    return proc.stdout.readline()
+
+
+def lower_priority(proc) -> None:
+    """Leaves the processor to the game first. Only a new process gets the normal priority back."""
+    try:
+        os.sched_setscheduler(proc.pid, os.SCHED_IDLE, os.sched_param(0))
+    except OSError as e:
+        logger.warning(f"Could not lower the priority of a worker: {e}")
+
+
+# One shared session keeps the TLS connection open, because live mode calls Google several times a second.
+_google_session = requests.Session()
+
+
+def google_key_header(api_key: str) -> dict:
+    # A stray character from a bad paste would break the header, quoted it just makes the key invalid.
+    return {"x-goog-api-key": quote(api_key)}
+
+
+def google_post(url: str, payload: dict, api_key: str):
+    headers = google_key_header(api_key)
+    try:
+        return _google_session.post(url, json=payload, headers=headers, timeout=(4.0, 10.0))
+    except requests.exceptions.ConnectionError as e:
+        if isinstance(e, requests.exceptions.Timeout):
+            raise
+        # The server may have closed the idle connection, so a second try opens a new one.
+        return _google_session.post(url, json=payload, headers=headers, timeout=(4.0, 10.0))
 
 
 def classify_google_error(status_code: int, body: str) -> str:
@@ -40,14 +100,6 @@ def classify_google_error(status_code: int, body: str) -> str:
     if status_code == 429:
         return "Rate limited"
     return f"API error ({status_code})"
-
-
-def read_worker_line(stream, timeout: float) -> bytes:
-    """One reply line from a worker process; TimeoutError when it hangs."""
-    ready, _, _ = select.select([stream], [], [], timeout)
-    if not ready:
-        raise TimeoutError(f"no reply within {timeout:.0f}s")
-    return stream.readline()
 
 
 class ProviderType(Enum):
@@ -71,6 +123,15 @@ class TextRegion:
     is_dialog: bool = False
     bg_color: Optional[List[int]] = None  # [R, G, B] average background color
     translated_text: Optional[str] = None  # Pre-translated text
+    line_count: Optional[int] = None  # Screen lines the text took, when the provider knows
+    line_height: Optional[int] = None  # Height of its letters in image px, when the provider knows
+    angle: Optional[float] = None  # Degrees clockwise the text is turned around the centre of rect
+    upright_height: Optional[int] = None  # Height of the upright box around a tilted line
+    block: Optional[int] = None  # The provider's own text block: lines with the same number belong together
+    before: Optional[Dict] = None  # What the game draws left of the text: free px up to it, and its own text when it was read
+    after: Optional[Dict] = None
+    inks: Optional[List] = None  # The row as [text, rrggbb] parts, one for each colour it is written in
+    letters: Optional[List] = None  # Where its letters stand inside rect: left, top, right, foot and how much they cover
 
     def to_dict(self) -> Dict:
         """Convert to dictionary for JSON serialization."""
@@ -84,6 +145,24 @@ class TextRegion:
             d["bgColor"] = self.bg_color
         if self.translated_text is not None:
             d["translatedText"] = self.translated_text
+        if self.line_count is not None:
+            d["lineCount"] = self.line_count
+        if self.line_height is not None:
+            d["lineHeight"] = self.line_height
+        if self.angle is not None:
+            d["angle"] = self.angle
+        if self.upright_height is not None:
+            d["uprightHeight"] = self.upright_height
+        if self.block is not None:
+            d["block"] = self.block
+        if self.before is not None:
+            d["before"] = self.before
+        if self.after is not None:
+            d["after"] = self.after
+        if self.inks:
+            d["inks"] = self.inks
+        if self.letters:
+            d["letters"] = self.letters
         return d
 
 

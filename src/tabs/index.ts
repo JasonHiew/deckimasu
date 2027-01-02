@@ -1,6 +1,3 @@
-// src/tabs/index.ts - Export all tab components
+// src/tabs/index.ts - The views of the settings
 export { TabMain } from './TabMain';
-export { TabTranslation } from './TabTranslation';
-export { TabControls } from './TabControls';
-export { TabDictionary } from './TabDictionary';
-export { TabBookmarks } from './TabBookmarks';
+export { SETTINGS_ROUTE, SettingsPage } from './SettingsPage';

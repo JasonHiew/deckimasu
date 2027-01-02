@@ -59,10 +59,14 @@ class OCRSpaceProvider(OCRProvider):
         'ro': 'rum',
         'bg': 'bul',
         'hr': 'hrv',
+        # OCR.space has no Bosnian code, Croatian has the same letters
+        'bs': 'hrv',
         'cs': 'cze',
         'hu': 'hun',
         'sv': 'swe',
         'da': 'dan',
+        # OCR.space has no Indonesian code; its Latin recognizer reads it fine under eng
+        'id': 'eng',
     }
 
     # Read with Engine 2: it is better at Asian languages, and detects the language

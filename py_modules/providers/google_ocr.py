@@ -4,14 +4,27 @@
 import asyncio
 import base64
 import logging
+import re
 import struct
-from typing import List
+from typing import List, Optional, Tuple
 
 import requests
 
-from .base import OCRProvider, ProviderType, TextRegion, NetworkError, ApiKeyError, RateLimitError, classify_google_error, join_words, word_separator
+from .base import OCRProvider, ProviderType, TextRegion, NetworkError, ApiKeyError, RateLimitError, classify_google_error, google_key_header, google_post
+from .line_tilt import ends_apart, may_be_tilted, turned_box, upright_rect
 
 logger = logging.getLogger(__name__)
+
+# Scripts written without spaces between words: Thai, Lao, Myanmar, Khmer, kana, Han and full-width forms.
+_UNSPACED_RANGES = ((0x0E00, 0x0EFF), (0x1000, 0x109F), (0x1780, 0x17FF), (0x2E80, 0x9FFF), (0xF900, 0xFAFF), (0xFF00, 0xFFEF))
+
+
+_LIST_ITEM = re.compile(r'(?:\d{1,2}[.)]|[•●▪■◆▶►➤·*])\s')
+
+
+def _unspaced(ch: str) -> bool:
+    code = ord(ch)
+    return any(lo <= code <= hi for lo, hi in _UNSPACED_RANGES)
 
 
 class GoogleVisionProvider(OCRProvider):
@@ -19,7 +32,7 @@ class GoogleVisionProvider(OCRProvider):
 
     SUPPORTED_LANGUAGES = [
         'auto', 'en', 'ja', 'zh-CN', 'zh-TW', 'ko', 'de', 'fr', 'es', 'it',
-        'pt', 'ru', 'ar', 'nl', 'no', 'pl', 'tr', 'uk', 'hi', 'el', 'th', 'vi', 'fi', 'id', 'ro', 'bg', 'hr',
+        'pt', 'ru', 'ar', 'nl', 'no', 'pl', 'tr', 'uk', 'hi', 'el', 'th', 'vi', 'fi', 'id', 'ro', 'bg', 'hr', 'bs',
         'cs', 'hu', 'sv', 'da'
     ]
 
@@ -76,7 +89,6 @@ class GoogleVisionProvider(OCRProvider):
             logger.debug(f"Image dimensions: {img_width}x{img_height}")
 
             # Prepare request
-            url = f"{self._endpoint}?key={self._api_key}"
             request_data = {
                 "requests": [{
                     "image": {"content": image_base64},
@@ -89,7 +101,7 @@ class GoogleVisionProvider(OCRProvider):
 
             # Make API call in thread pool
             def do_request():
-                return requests.post(url, json=request_data, timeout=10.0)
+                return google_post(self._endpoint, request_data, self._api_key)
 
             logger.debug("Sending request to Google Cloud Vision API")
             response = await asyncio.to_thread(do_request)
@@ -129,9 +141,8 @@ class GoogleVisionProvider(OCRProvider):
             return False, "API key required"
 
         def _probe():
-            url = f"{self._endpoint}?key={self._api_key}"
             try:
-                resp = requests.post(url, json={"requests": []}, timeout=4)
+                resp = requests.post(self._endpoint, json={"requests": []}, headers=google_key_header(self._api_key), timeout=4)
             except (requests.ConnectionError, requests.Timeout):
                 return False, "Network unreachable"
             except Exception as e:
@@ -198,14 +209,14 @@ class GoogleVisionProvider(OCRProvider):
             x_coords = [v.get('x', 0) for v in vertices]
             y_coords = [v.get('y', 0) for v in vertices]
 
-            para_text = self._paragraph_text(paragraph).strip()
+            para_text, line_count = self._paragraph_text(paragraph)
             if not para_text:
                 return None
 
             # Determine if dialog
             is_dialog = len(para_text) > 15 or any(p in para_text for p in '.?!,:;"')
 
-            return TextRegion(
+            region = TextRegion(
                 text=para_text,
                 rect={
                     "left": min(x_coords),
@@ -214,34 +225,92 @@ class GoogleVisionProvider(OCRProvider):
                     "bottom": max(y_coords)
                 },
                 confidence=confidence,
-                is_dialog=is_dialog
+                is_dialog=is_dialog,
+                line_count=line_count,
+                line_height=self._line_height(paragraph)
             )
+            self._lay_on_slope(region, paragraph)
+            return region
         except Exception as e:
             logger.debug(f"Error parsing paragraph {block_idx}_{para_idx}: {e}")
             return None
 
     @staticmethod
-    def _paragraph_text(paragraph: dict) -> str:
-        """Text of a paragraph, with spaces only where the API saw a break:
-        Japanese and Chinese "words" follow each other without one."""
-        symbols = [s for w in paragraph.get('words', []) for s in w.get('symbols', [])]
-        breaks = [(s.get('property') or {}).get('detectedBreak', {}).get('type') for s in symbols]
-        if not any(breaks):
-            return join_words([
-                "".join(s.get('text', '') for s in w.get('symbols', []))
-                for w in paragraph.get('words', [])
-            ])
-        text = ""
-        pending = None
-        for symbol, brk in zip(symbols, breaks):
-            char = symbol.get('text', '')
-            if pending in ('SPACE', 'SURE_SPACE'):
-                text += " "
-            elif pending in ('EOL_SURE_SPACE', 'LINE_BREAK'):
-                text += word_separator(text, char)
-            text += char
-            pending = brk
-        return text
+    def _lay_on_slope(region: TextRegion, paragraph: dict) -> None:
+        """Gives a tilted paragraph its own box and angle, while a level one stays as it is."""
+        def corners(part):
+            return [(v.get('x', 0), v.get('y', 0)) for v in part.get('boundingBox', {}).get('vertices', [])]
+
+        around = corners(paragraph)
+        if len(around) != 4:
+            return
+        cx, cy, width, height, angle = turned_box(around)
+        rows = sorted(turned_box(c)[3] for c in map(corners, paragraph.get('words', [])) if len(c) == 4)
+        row = rows[min(len(rows) - 1, len(rows) * 3 // 4)] if rows else height
+        if not may_be_tilted(region.text, width, row, angle) or not ends_apart(width, angle):
+            return
+        region.upright_height = region.rect["bottom"] - region.rect["top"]
+        region.rect = upright_rect(cx, cy, width, height)
+        region.angle = round(angle, 1)
+        region.line_height = int(round(row))
+
+    @staticmethod
+    def _line_height(paragraph: dict) -> Optional[int]:
+        """Height of the paragraph's letters: its taller words, since short ones have no ascenders."""
+        heights = []
+        for word in paragraph.get('words', []):
+            ys = [v.get('y', 0) for v in word.get('boundingBox', {}).get('vertices', [])]
+            if len(ys) >= 4 and max(ys) > min(ys):
+                heights.append(max(ys) - min(ys))
+        if not heights:
+            return None
+        heights.sort()
+        return heights[min(len(heights) - 1, len(heights) * 3 // 4)]
+
+    @staticmethod
+    def _paragraph_text(paragraph: dict) -> Tuple[str, int]:
+        """Text of a paragraph as one line, spaced the way Vision saw it, and how many screen lines it took."""
+        parts: List[str] = []
+        lines = 1
+        for word in paragraph.get('words', []):
+            for symbol in word.get('symbols', []):
+                text = symbol.get('text', '')
+                if not text:
+                    continue
+                brk = (symbol.get('property') or {}).get('detectedBreak') or {}
+                kind = brk.get('type')
+                gap = ''
+                if kind in ('SPACE', 'SURE_SPACE'):
+                    gap = ' '
+                elif kind in ('EOL_SURE_SPACE', 'LINE_BREAK'):
+                    gap = '\n'
+                elif kind == 'HYPHEN':
+                    gap = '\r'
+                if brk.get('isPrefix'):
+                    parts.append(gap)
+                    parts.append(text)
+                else:
+                    parts.append(text)
+                    parts.append(gap)
+        raw = ''.join(parts).strip()
+        listed = bool(_LIST_ITEM.match(raw))
+        out: List[str] = []
+        for i, ch in enumerate(raw):
+            if ch == '\r':
+                lines += 1
+                continue
+            if ch == '\n':
+                lines += 1
+                prev, nxt = raw[i - 1], raw[i + 1]
+                if listed and _LIST_ITEM.match(raw, i + 1):
+                    # The next choice of a numbered or bulleted list stays on its own line.
+                    out.append('\n')
+                else:
+                    # Scripts written without spaces wrap between any two characters.
+                    out.append('' if _unspaced(prev) and _unspaced(nxt) else ' ')
+                continue
+            out.append(ch)
+        return ''.join(out).strip(), lines
 
     def _parse_annotation(self, annotation: dict, idx: int) -> TextRegion:
         """Parse a text annotation from the response."""
