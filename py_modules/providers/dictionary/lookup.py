@@ -31,6 +31,16 @@ _KURU_READINGS = {
 # Particles a set phrase can end in (今日は, 今晩は); see LookupEngine.annotate
 _PARTICLES = set("はがをにでともへの")
 
+# Endings that 行く and 行う share: 行った is いった, and おこなった after を (会議を行った)
+_IKU_ENDINGS = ("った", "って", "っち", "っと")
+
+
+def _without_okonau(entries, surface, before):
+    """The entries without 行う where the text most likely has 行く."""
+    if surface[:1] != "行" or surface[1:3] not in _IKU_ENDINGS or before == "を":
+        return entries
+    return [e for e in entries if e["term"] not in ("行う", "行なう")] or entries
+
 
 def _kuru_reading(following):
     return _KURU_READINGS.get(following[:2]) or _KURU_READINGS.get(following[:1]) or "き"
@@ -135,6 +145,13 @@ class LookupEngine:
                 res = self.lookup(line, i, max_results=4)
                 end = res["matchEnd"]
                 surface = line[i:end]
+                # A particle and the start of the next word can look like a word of their
+                # own (は行 in 電車は行った). The word that runs on wins
+                if (end - i > 1 and (c in _PARTICLES or c in "かなや") and japanese.is_code_point_kanji(ord(line[i + 1]))
+                        and self.lookup(line, i + 1, max_results=4)["matchEnd"] > end):
+                    emit(c)
+                    i += 1
+                    continue
                 # Set phrases that swallow a particle (今日は こんにちは) win the longest
                 # match; take the word without the particle when it is far more common
                 if (res["entries"] and len(surface) > 1 and surface[-1] in _PARTICLES
@@ -154,7 +171,8 @@ class LookupEngine:
                     if split:
                         res, end = split
                         surface = line[i:end]
-                for seg_text, ruby in self._align_furigana(res["entries"], surface):
+                for seg_text, ruby in self._align_furigana(
+                        _without_okonau(res["entries"], surface, line[i - 1:i]), surface):
                     emit(seg_text, ruby)
                 i = end
         return out
