@@ -15,7 +15,7 @@ Decky Translator is a [Decky Loader](https://github.com/SteamDeckHomebrew/decky-
 - **Bookmarks.** ☆ Save a word (or press A) to look it up later. The Saved words page reopens it in the sentence it came from, and lets you add a note, mark it looked up and delete it.
 - **Send to phone with ntfy.** Send a whole text box, or just one word in its dictionary form. Tapping a word notification opens it in a phone dictionary such as Shirabe Jisho.
 - **Saved translations open in the dictionary.** Engines → View saved translations: tap an entry or press A to look up words in its original text.
-- **Furigana on the original text.** R1 shows the original text with readings above the kanji, and so does the dictionary popup. They are picked from the installed dictionaries (Dictionary → Help with reading).
+- **Furigana on the original text.** R1, or a button of your choice, shows the original text with readings above the kanji, and so does the dictionary popup. They are picked from the installed dictionaries (Dictionary → Help with reading).
 - **Fast offline Japanese → English** with [quickmt ja-en](https://huggingface.co/quickmt/quickmt-ja-en): no web service, so no rate limits, and quick enough for Live mode.
 - **Incognito mode.** Nothing about what you read is written to the Deck: new translations stay in memory, caption text stays out of the logs, and saving a bookmark asks twice.
 - **Minimum text size.** Small print is enlarged and larger text stays as it is, and no text covers another.
@@ -78,7 +78,7 @@ On install Decky downloads the plugin's dependencies, the same ones Decky Transl
 ## Using it
 
 1. Open the plugin, choose **Screenshot** or **Live**, and press **Translate** or **Start Live**. Or hold **L4** in the game, and hold it again to close. All settings are behind the gear button; the button to hold is on the Buttons page.
-2. Tap a text box on the overlay, or pick it with the D-pad and press A, to open it in the dictionary. In Live the game keeps the controller: give **Pause and look up** a button in the menu (Pick words on the Buttons page). It pauses the game and shows the original text with furigana, the D-pad and A open the dictionary, and B plays on. Under **Look → Live → Original text** the original can also be shown all the time.
+2. Tap a text box on the overlay, or pick it with the D-pad and press A, to open it in the dictionary. In Live the game keeps the controller: give **Pause and look up** a button in the menu (Pick words on the Buttons page). It pauses the game and shows the original text with furigana, the D-pad and A open the dictionary, and B plays on. Under **Look → Live → Original text** the original can also be shown all the time. Give **Switch language** a button as well, and it changes between the original and the translation while you play.
 3. In the dictionary, tap any character to look up the longest word starting there.
 
 ## Dictionary
@@ -130,7 +130,7 @@ Controller navigation can be turned off under Buttons → Controller navigation 
 | Overlay | D-pad or either stick | Pick a text box |
 | Overlay | A | Open the dictionary for the picked box |
 | Overlay | L1 | Hide or show all translations, to see the game underneath (also the Hide button) |
-| Overlay | R1 | Switch the boxes between original and translated text |
+| Overlay | R1, or the button chosen for Switch language | Switch the boxes between original and translated text |
 | Overlay | B | Clear the selection |
 | Dictionary | ◀ ▶ (D-pad or stick) | Previous / next word |
 | Dictionary | L1 / R1 | Move the lookup one character |

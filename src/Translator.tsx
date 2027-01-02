@@ -163,6 +163,7 @@ export class GameTranslatorLogic {
     private pauseButton: string = 'none';
     private toggleLabelsButton: string = 'none';
     private retryButton: string = 'none';
+    private sourceButton: string = 'none';
     // The label toggle whose button is still down.
     private togglePress: { at: number; hid: boolean } | null = null;
     private toggleHeldListeners: Array<(held: boolean) => void> = [];
@@ -238,6 +239,8 @@ export class GameTranslatorLogic {
                 if (!this.controllerNavigation && !this.selectionModeActive) return;
                 // A button the user gave to another action does only that.
                 if (this.assignedButtons().includes(button.toUpperCase())) return;
+                // R1 goes back to the game once another button switches the text.
+                if (button === 'r1' && this.sourceButton !== 'none') return;
             }
             this.imageState.emitNav(button);
         });
@@ -623,17 +626,22 @@ export class GameTranslatorLogic {
         this.syncAssignedButtons();
     }
 
+    setSourceButton = (name: string): void => {
+        this.sourceButton = name || 'none';
+        this.syncAssignedButtons();
+    }
+
     // With the right half of the shortcut showing the original, a separately bound Original button is out of use.
     private quickShowsOriginal = (): boolean => {
         const quick = quickToggleButton(this.shortcutInput.getInputMode());
-        const taken = [this.pauseButton, this.retryButton].flatMap(b => b === 'BOTH_PADS' ? ['LEFT_PAD_TOUCH', 'RIGHT_PAD_TOUCH'] : [b]);
+        const taken = [this.pauseButton, this.retryButton, this.sourceButton].flatMap(b => b === 'BOTH_PADS' ? ['LEFT_PAD_TOUCH', 'RIGHT_PAD_TOUCH'] : [b]);
         return this.shortcutInput.getQuickToggleEnabled() && quick !== null && !taken.includes(quick);
     }
 
     // The buttons that have an action of their own.
     private assignedButtons = (): string[] => {
         const toggle = this.quickShowsOriginal() ? 'none' : this.toggleLabelsButton;
-        return [this.pauseButton, toggle, this.retryButton].filter(b => b !== 'none');
+        return [this.pauseButton, toggle, this.retryButton, this.sourceButton].filter(b => b !== 'none');
     }
 
     private syncAssignedButtons = (): void => {
@@ -650,6 +658,10 @@ export class GameTranslatorLogic {
         if (pressed.some(b => mainButtons.includes(b))) return;
         if (this.pauseButton !== 'none' && name === this.pauseButton) {
             this.toggleSelectionMode();
+            return;
+        }
+        if (this.sourceButton !== 'none' && name === this.sourceButton) {
+            this.imageState.emitNav('source');
             return;
         }
         if (this.retryButton !== 'none' && name === this.retryButton) {

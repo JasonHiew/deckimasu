@@ -6,7 +6,7 @@ import { CompositionRequest, UIComposition } from "./UIComposition";
 import type { ProgressInfo } from "./Input";
 
 // Button names per action, empty when nothing is bound to it.
-export type ControlKeys = { toggle: string[]; retry: string[]; pause: string[]; close: string[]; closeNeedsHold: boolean; hints: boolean };
+export type ControlKeys = { toggle: string[]; retry: string[]; pause: string[]; source: string[]; close: string[]; closeNeedsHold: boolean; hints: boolean };
 
 // What the overlay itself can do at the moment: its buttons, and the same for a tap.
 export type OverlayAction = { verb: string; keys: string[]; isToggle?: boolean; onTap?: () => void };
@@ -19,7 +19,7 @@ export type TabStatus =
     // source: the labels show the text in the game's language.
     | { kind: 'translated'; frozen: boolean; failed: boolean; source?: boolean }
     | { kind: 'original'; frozen: boolean }
-    | { kind: 'live'; working: boolean }
+    | { kind: 'live'; working: boolean; source?: boolean }
     | { kind: 'live-starting' | 'live-original' };
 
 // The line around the screen in the colour of the current state.
@@ -397,7 +397,7 @@ const hintsOf = (status: TabStatus | null, keys: ControlKeys, actions: OverlayAc
             case 'picking':
                 return own();
             case 'live':
-                return [hint(keys.pause, 'Look up'), toggle('Hide'), close('Stop')];
+                return [hint(keys.pause, 'Look up'), hint(keys.source, status.source ? 'Translation' : 'Original'), toggle('Hide'), close('Stop')];
             case 'live-original':
                 return [toggle('Show'), close('Stop')];
         }

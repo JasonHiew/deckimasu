@@ -38,6 +38,8 @@ export interface Settings {
     toggleCustomBinding: CustomBinding | null; // Custom keyboard/controller binding for the hide-labels action
     retryButton: string; // Button to redo the shown translation ("none", a hidraw name, or "CUSTOM_RETRY")
     retryCustomBinding: CustomBinding | null;
+    sourceButton: string; // Button to switch between the original text and the translation ("none" leaves it to R1, a hidraw name, or "CUSTOM_SOURCE")
+    sourceCustomBinding: CustomBinding | null;
     useFreeProviders: boolean; // Use free providers (OCR.space + free Google Translate) - deprecated, use ocrProvider
     ocrProvider: 'rapidocr' | 'ocrspace' | 'googlecloud' | 'gemini_vision' | 'chromescreenai'; // OCR provider
     translationProvider: 'freegoogle' | 'googlecloud' | 'ct2' | 'quickmt'; // Translation provider
@@ -108,6 +110,8 @@ const initialSettings: Settings = {
     toggleCustomBinding: null,
     retryButton: 'none',
     retryCustomBinding: null,
+    sourceButton: 'none',
+    sourceCustomBinding: null,
     useFreeProviders: true, // Default to free providers (no API key needed) - deprecated
     ocrProvider: "chromescreenai", // Default to chromescreenai (Chrome Screen AI) provider
     translationProvider: "freegoogle", // Default to free Google Translate
@@ -149,17 +153,18 @@ const initialSettings: Settings = {
 
 // Buttons the hints at the bottom of the screen show next to each action.
 export const buildControlKeys = (s: Settings): ControlKeys => {
-    if (!s.showButtonHints) return { toggle: [], retry: [], pause: [], close: [], closeNeedsHold: false, hints: false };
+    if (!s.showButtonHints) return { toggle: [], retry: [], pause: [], source: [], close: [], closeNeedsHold: false, hints: false };
     const toggle = actionButtons(s.toggleLabelsButton, s.toggleCustomBinding);
     const retry = actionButtons(s.retryButton, s.retryCustomBinding);
     const quick = s.quickToggleEnabled ? quickToggleButton(s.inputMode) : null;
     // A button bound to another action never reaches the quick toggle.
-    const quickWorks = quick !== null && ![...retry, ...actionButtons(s.pauseButton, null)].includes(quick);
+    const quickWorks = quick !== null && ![...retry, ...actionButtons(s.pauseButton, null), ...actionButtons(s.sourceButton, null)].includes(quick);
     return {
         // The right half of the shortcut stands in for the Original button.
         toggle: quickWorks ? [quick] : toggle,
         retry,
         pause: actionButtons(s.pauseButton, s.pauseCustomBinding),
+        source: actionButtons(s.sourceButton, s.sourceCustomBinding),
         close: shortcutButtons(s.inputMode, s.customBinding),
         closeNeedsHold: s.holdTimeDismiss > 0,
         hints: true,
@@ -234,6 +239,8 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     toggleCustomBinding: serverSettings.toggle_custom_binding ?? null,
                     retryButton: serverSettings.retry_button ?? 'none',
                     retryCustomBinding: serverSettings.retry_custom_binding ?? null,
+                    sourceButton: serverSettings.source_button ?? 'none',
+                    sourceCustomBinding: serverSettings.source_custom_binding ?? null,
                     useFreeProviders: serverSettings.use_free_providers !== false, // Default to true (deprecated)
                     ocrProvider: serverSettings.ocr_provider || "chromescreenai", // OCR provider setting
                     translationProvider: serverSettings.translation_provider || "freegoogle", // Translation provider setting
@@ -291,6 +298,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 logic.setPauseButton(serverSettings.pause_button ?? 'none');
                 logic.setToggleLabelsButton(serverSettings.toggle_labels_button ?? 'none');
                 logic.setRetryButton(serverSettings.retry_button ?? 'none');
+                logic.setSourceButton(serverSettings.source_button ?? 'none');
                 logger.setEnabled(serverSettings.debug_mode || false); // Set debug mode for logger
 
                 // Set provider settings for upfront API key validation
@@ -366,6 +374,8 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 toggleCustomBinding: 'toggle_custom_binding',
                 retryButton: 'retry_button',
                 retryCustomBinding: 'retry_custom_binding',
+                sourceButton: 'source_button',
+                sourceCustomBinding: 'source_custom_binding',
                 useFreeProviders: 'use_free_providers',
                 ocrProvider: 'ocr_provider',
                 translationProvider: 'translation_provider',
@@ -450,6 +460,9 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     break;
                 case 'retryButton':
                     logic.setRetryButton(value);
+                    break;
+                case 'sourceButton':
+                    logic.setSourceButton(value);
                     break;
                 case 'debugMode':
                     logger.setEnabled(value);
@@ -554,7 +567,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
     useEffect(() => {
         logic.setControlKeys(buildControlKeys(settings));
     }, [settings.inputMode, settings.customBinding, settings.quickToggleEnabled, settings.holdTimeDismiss,
-        settings.toggleLabelsButton, settings.toggleCustomBinding, settings.retryButton, settings.retryCustomBinding, settings.pauseButton, settings.pauseCustomBinding, settings.showButtonHints]);
+        settings.toggleLabelsButton, settings.toggleCustomBinding, settings.retryButton, settings.retryCustomBinding, settings.pauseButton, settings.pauseCustomBinding, settings.sourceButton, settings.sourceCustomBinding, settings.showButtonHints]);
 
     return (
         <SettingsContext.Provider value={{

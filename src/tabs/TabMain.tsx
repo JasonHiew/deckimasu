@@ -197,6 +197,15 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
                                 onClear={() => clearSlot('pause')}
                             />
                         )}
+                        {live && (
+                            <KeyRow
+                                label="Switch language"
+                                hint="Original text or translation"
+                                names={actionButtons(settings.sourceButton, settings.sourceCustomBinding)}
+                                onActivate={() => askSlot('source')}
+                                onClear={() => clearSlot('source')}
+                            />
+                        )}
                         <ToggleRow label="Incognito" hint={settings.incognito ? 'Forgotten when you turn this off' : undefined} checked={settings.incognito} onChange={(value) => updateSetting('incognito', value, 'Incognito')} />
                     </div>
                 </>

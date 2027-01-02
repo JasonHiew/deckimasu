@@ -11,6 +11,7 @@ const SLOTS = {
     pause: { name: 'Pick words', buttonKey: 'pauseButton', customKey: 'pauseCustomBinding', token: 'CUSTOM_PAUSE' },
     toggle: { name: 'Show original', buttonKey: 'toggleLabelsButton', customKey: 'toggleCustomBinding', token: 'CUSTOM_TOGGLE' },
     retry: { name: 'Retry without cache', buttonKey: 'retryButton', customKey: 'retryCustomBinding', token: 'CUSTOM_RETRY' },
+    source: { name: 'Switch language', buttonKey: 'sourceButton', customKey: 'sourceCustomBinding', token: 'CUSTOM_SOURCE' },
 } as const;
 type Slot = keyof typeof SLOTS;
 const ALL_SLOTS = Object.keys(SLOTS) as Slot[];
@@ -50,7 +51,7 @@ export const useBindings = () => {
     const mainTokens = settings.inputMode === InputMode.CUSTOM ? bindingTokens(settings.customBinding) : inputModeButtons(settings.inputMode);
     // The right half of a combo can't both show the original and fire a separately-bound action.
     const quick = quickToggleButton(settings.inputMode);
-    const quickClash = quick === null ? undefined : (['pause', 'retry'] as Slot[]).find(slot => slotTokens(settings[SLOTS[slot].buttonKey], null).includes(quick));
+    const quickClash = quick === null ? undefined : (['pause', 'retry', 'source'] as Slot[]).find(slot => slotTokens(settings[SLOTS[slot].buttonKey], null).includes(quick));
     // While the right half shows the original, the Original button is out of use and leaves its button free.
     const gated = settings.quickToggleEnabled && quick !== null && quickClash === undefined;
     const originalTokens = slotTokens(settings.toggleLabelsButton, settings.toggleCustomBinding);
@@ -59,7 +60,7 @@ export const useBindings = () => {
         : slotTokens(settings[SLOTS[slot].buttonKey], settings[SLOTS[slot].customKey]);
 
     // A hidden Original button must not come back on a button that went to another action meanwhile.
-    const originalTaken = (translate: string[]) => [translate, tokensOf('pause'), tokensOf('retry')].some(other => sharesButton(originalTokens, other));
+    const originalTaken = (translate: string[]) => [translate, tokensOf('pause'), tokensOf('retry'), tokensOf('source')].some(other => sharesButton(originalTokens, other));
 
     const clearSlot = async (slot: Slot) => {
         await updateSetting(SLOTS[slot].buttonKey, 'none', SLOTS[slot].name);
@@ -102,8 +103,8 @@ export const useBindings = () => {
         const button = matchedMode === InputMode.TOUCHPAD_COMBO ? 'BOTH_PADS' : names.length === 1 ? names[0] : null;
         const custom = descriptor?.kind === 'evdev' ? descriptor : null;
         if (!button && !custom) return { text: 'Only Translate can use several buttons', hint: 'Hold a single one here' };
-        // Face buttons and the d-pad drive the highlight inside Pick words, so they can't also open it.
-        if (slot === 'pause' && button && /^(A|B|X|Y|DPAD_UP|DPAD_DOWN|DPAD_LEFT|DPAD_RIGHT)$/.test(button)) {
+        // Face buttons and the d-pad drive the highlight inside Pick words, so they can't also open it or switch the text there.
+        if ((slot === 'pause' || slot === 'source') && button && /^(A|B|X|Y|DPAD_UP|DPAD_DOWN|DPAD_LEFT|DPAD_RIGHT)$/.test(button)) {
             return { text: 'A, B, X, Y and the d-pad move over the words', hint: 'Use a back paddle or a stick click' };
         }
 

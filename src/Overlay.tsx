@@ -122,7 +122,7 @@ class ShotReader {
     }
 }
 
-const NO_KEYS: ControlKeys = { toggle: [], retry: [], pause: [], close: [], closeNeedsHold: false, hints: false };
+const NO_KEYS: ControlKeys = { toggle: [], retry: [], pause: [], source: [], close: [], closeNeedsHold: false, hints: false };
 
 // When Live mode shows the text in the game's language: while the game is paused to look words up, all the time, or only with R1.
 export type LiveSourceText = 'paused' | 'always' | 'off';
@@ -844,8 +844,10 @@ export const TranslatedTextOverlay: VFC<{
 
     // Whether boxes show the original recognized text instead of the translation
     const [showOriginalText, setShowOriginalText] = useState(false);
-    // The same in Live mode, where R1 works while the game is paused and the setting says what is shown before it
+    // The same in Live mode, where the setting says what is shown before it. A pause has a switch of its own, which ends with it
     const [liveSwitched, setLiveSwitched] = useState(false);
+    const [playSwitched, setPlaySwitched] = useState(false);
+    useEffect(() => { setPlaySwitched(false); }, [liveMode, liveSourceText]);
 
     // Dictionary popup for the tapped box; key forces a fresh popup per tap.
     // entered: the game was stopped for it in Live mode, and goes on after it
@@ -872,10 +874,10 @@ export const TranslatedTextOverlay: VFC<{
     const [, setFontEpoch] = useState(0);
 
     // The text in the game's language, where it was asked for and where there is no translation
-    const sourceView = liveMode
-        ? (liveSourceText === 'always' || (liveSourceText === 'paused' && selectionActive)) !== (liveSwitched && selectionActive)
-        : showOriginalText;
-    const switchLanguage = () => liveMode ? setLiveSwitched(v => !v) : setShowOriginalText(v => !v);
+    const playView = (liveSourceText === 'always') !== playSwitched;
+    const sourceView = !liveMode ? showOriginalText
+        : selectionActive ? (playView || liveSourceText !== 'off') !== liveSwitched : playView;
+    const switchLanguage = () => (!liveMode ? setShowOriginalText : selectionActive ? setLiveSwitched : setPlaySwitched)(v => !v);
     const isDrawn = (r: TranslatedRegion): boolean => !r.lost && !r.silent && !r.pending;
     // Also while the translations are still on their way
     const canSwitch = translationsVisible && regions.some(r => isDrawn(r) || (liveMode && !!r.pending && !r.lost));
@@ -935,6 +937,11 @@ export const TranslatedTextOverlay: VFC<{
         if (!visible || loading) return;
         if (lookup) {
             popupRef.current?.handleNav(button);
+            return;
+        }
+        // The user's own button for it also works while the game goes on
+        if (button === 'source') {
+            if (canSwitch) switchLanguage();
             return;
         }
         // In Live mode the buttons are the game's until it is stopped
@@ -1286,7 +1293,7 @@ export const TranslatedTextOverlay: VFC<{
         if (selectionActive) return { kind: 'picking', live: liveStatus !== null, frozen: frozenForPicking };
         if (liveStatus === 'holding' || liveStatus === 'starting') return { kind: 'live-starting' };
         if (liveStatus === 'on') {
-            return userHidden ? { kind: 'live-original' } : { kind: 'live', working: regions.some(r => r.carried || (r.pending && !r.translatedText)) };
+            return userHidden ? { kind: 'live-original' } : { kind: 'live', source: sourceView, working: regions.some(r => r.carried || (r.pending && !r.translatedText)) };
         }
         if (!visible || !imageData) return null;
         return translationsVisible ? { kind: 'translated', frozen: gameFrozen === true, failed: processingIsError, source: sourceView } : { kind: 'original', frozen: gameFrozen === true };
@@ -1305,7 +1312,7 @@ export const TranslatedTextOverlay: VFC<{
             else if (navigates) list.push({ verb: 'Choose', keys: ['D-pad'], onTap: () => setSelectedIndex(firstIndex()) });
         }
         if (!selectionActive) list.push({ verb: translationsVisible ? 'Hide' : 'Show', keys: toggleKeys(key('L1')), isToggle: true, onTap: toggleLabels });
-        if (canSwitch) list.push({ verb: sourceView ? 'Translation' : 'Original', keys: key('R1'), onTap: switchLanguage });
+        if (canSwitch) list.push({ verb: sourceView ? 'Translation' : 'Original', keys: controlKeys.source.length ? controlKeys.source : key('R1'), onTap: switchLanguage });
         if (selectionActive) list.push({ verb: 'Back', keys: key('B'), onTap: () => onExitSelection?.() });
         return list;
     })();

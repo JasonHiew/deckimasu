@@ -45,7 +45,7 @@ const MIN_TEXT_SIZES = [
 const SOURCE_TEXT = [
     { label: 'When paused', data: 'paused' },
     { label: 'Always', data: 'always' },
-    { label: 'Only with R1', data: 'off' },
+    { label: 'Only when switched', data: 'off' },
 ];
 
 const GROUPING = ['Normal', 'More', 'Large', 'Huge'];
@@ -88,7 +88,7 @@ export const LookPage: VFC<{ onLook: (spot: PreviewSpot, live?: boolean) => void
                     onChange={(value) => { onLook('quest', true); updateSetting('liveLabelStyle', value, 'Live label background'); }}
                     onFocus={at('quest', true)}
                 />
-                <SelectRow label="Original text" hint="With furigana. Pause with the Pick words button or by tapping a label, and R1 switches to the translation" value={valueOf(SOURCE_TEXT, settings.liveSourceText)} choices={SOURCE_TEXT} selected={settings.liveSourceText} onChange={(value) => updateSetting('liveSourceText', value, 'Original text in Live mode')} onFocus={at('quest', true)} />
+                <SelectRow label="Original text" hint="With furigana. Pause with the Pick words button or by tapping a label. The Switch language button changes between the two at any time" value={valueOf(SOURCE_TEXT, settings.liveSourceText)} choices={SOURCE_TEXT} selected={settings.liveSourceText} onChange={(value) => updateSetting('liveSourceText', value, 'Original text in Live mode')} onFocus={at('quest', true)} />
             </ModePart>
             <Group>
                 <ChoiceRow

@@ -35,7 +35,7 @@ export const ButtonsPage: VFC = () => {
     const status = useControllerStatus();
     // Paddles and pads only come through the Deck's own controller or a Steam Controller. Off stops the monitors, so their state says nothing then.
     const paddlesUnavailable = settings.enabled && status !== null && !status.hidraw?.device_path && !status.triton?.device_paths?.length;
-    const stray = (slot: 'pause' | 'toggle' | 'retry', hint: string) => usesPads(slot) ? `${hint}. A stray touch can set it off` : hint;
+    const stray = (slot: 'pause' | 'toggle' | 'retry' | 'source', hint: string) => usesPads(slot) ? `${hint}. A stray touch can set it off` : hint;
 
     return (
         <>
@@ -75,6 +75,15 @@ export const ButtonsPage: VFC = () => {
                     onActivate={() => askSlot('pause')}
                     onClear={() => clearSlot('pause')}
                 />
+                <KeyRow
+                    label="Switch language"
+                    hint={stray('source', settings.sourceButton === 'none'
+                        ? 'Shows the original text instead of the translation, and back. Until you choose a button, R1 does it, but not while you play in Live mode'
+                        : 'Shows the original text instead of the translation, and back. Works while you play in Live mode too')}
+                    names={actionButtons(settings.sourceButton, settings.sourceCustomBinding)}
+                    onActivate={() => askSlot('source')}
+                    onClear={() => clearSlot('source')}
+                />
             </Group>
             <Group title="Timing">
                 <StepRow
@@ -106,7 +115,7 @@ export const ButtonsPage: VFC = () => {
                 />
                 <ToggleRow
                     label="Controller navigation"
-                    hint="Over a translated screenshot the d-pad picks a text box, A looks it up and R1 shows the original text. Turn it off if the game reacts to these buttons"
+                    hint={`Over a translated screenshot the d-pad picks a text box, A looks it up${settings.sourceButton === 'none' ? ' and R1 shows the original text' : ''}. Turn it off if the game reacts to these buttons`}
                     checked={settings.overlayControllerNavigation}
                     onChange={(value) => updateSetting('overlayControllerNavigation', value, 'Controller navigation')}
                 />

@@ -128,7 +128,8 @@ export interface ProgressInfo {
 }
 
 // Buttons used to navigate the overlay and dictionary popup
-export type NavButton = 'up' | 'down' | 'left' | 'right' | 'a' | 'b' | 'x' | 'y' | 'l1' | 'r1' | 'select' | 'start';
+// 'source' is no button: the one the user chose for switching the text was pressed
+export type NavButton = 'source' | 'up' | 'down' | 'left' | 'right' | 'a' | 'b' | 'x' | 'y' | 'l1' | 'r1' | 'select' | 'start';
 
 const NAV_BUTTON_MAP: Record<string, NavButton> = {
     'DPAD_UP': 'up',
